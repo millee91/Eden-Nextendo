@@ -1,0 +1,92 @@
+name: Stage Nextendo core port
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/stage-core.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eden-nextendo-core-stage
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      EDEN_SHA: 1cd2ecd562c5679c3220129259b64d3f38b862cf
+      DEN_BASE: 20e7c13f0856dff28a80e1aede1f63a331ae93b4
+      DEN_HEAD: ecb1273661c0b2859811db580de629e8c0995bed
+    steps:
+      - name: Prepare provisional core branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/report"
+          mkdir -p "$report"
+          git init "$RUNNER_TEMP/eden"
+          cd "$RUNNER_TEMP/eden"
+          git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
+          git remote add den https://github.com/Dmr77680/Den2.git
+          git fetch --no-tags upstream master
+          git fetch --no-tags den main
+          git merge-base --is-ancestor "$EDEN_SHA" upstream/master
+          git merge-base --is-ancestor "$DEN_BASE" "$DEN_HEAD"
+          git checkout --detach "$EDEN_SHA"
+          # Upstream already implements the two BCAT fixes. Preserve its versions.
+          # Keep the new Eden web-service CMake dependencies; add only the port sources.
+          git diff --binary "$DEN_BASE" "$DEN_HEAD" -- src/common src/core src/web_service docs/nextendo_versions.json ':!src/core/memory.cpp' ':!src/core/hle/service/bcat/bcat_util.h' ':!src/core/hle/service/bcat/delivery_cache_file_service.cpp' ':!src/web_service/CMakeLists.txt' ':!src/web_service/population_scraper_client.cpp' ':!src/web_service/population_scraper_client.h' > "$report/core.patch"
+          git apply --3way --index "$report/core.patch" > "$report/apply.log" 2>&1 || { cat "$report/apply.log"; exit 1; }
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/web_service/CMakeLists.txt")
+          s = p.read_text()
+          anchor = "    announce_room_json.h\n"
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, anchor + "    mk8d_country_flags.cpp\n    mk8d_country_flags.h\n    nextendo_api.cpp\n    nextendo_api.h\n")
+          p.write_text(s)
+          PY
+          git add src/web_service/CMakeLists.txt
+          git diff --cached --check > "$report/diff-check.txt" 2>&1 || { cat "$report/diff-check.txt"; echo "::warning::Review whitespace issues in candidate"; }
+          git diff --cached --name-only > "$report/core-files.txt"
+          # Hard guard against importing DEN's graphics or CPU changes.
+          if grep -Eq '^src/(video_core|shader_recompiler|dynarmic|core/arm)/' "$report/core-files.txt"; then
+            echo "Unexpected graphics or CPU changes"; exit 1
+          fi
+          git diff --cached --stat > "$report/core-stat.txt"
+          git grep -nE '#include [<"](httplib|nlohmann/|common/httplib)' -- src/common src/core src/web_service > "$report/legacy-http-json-includes.txt" || true
+          git grep -nE 'httplib::|nlohmann::|jacinth::|hydro::carbon' -- '*CMakeLists.txt' > "$report/cmake-dependencies.txt" || true
+          git grep -nE 'nextendo|Nextendo' -- src/core/CMakeLists.txt src/common/CMakeLists.txt src/web_service/CMakeLists.txt > "$report/nextendo-cmake.txt" || true
+          git -c user.name='Eden Nextendo port' -c user.email='actions@users.noreply.github.com' commit -m "WIP: stage DEN core integration on pinned Eden (not buildable yet)"
+          git remote add destination "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # Never overwrite a previously reviewed branch.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push destination HEAD:refs/heads/port/core-wip
+          git rev-parse HEAD > "$report/candidate-commit.txt"
+          echo "Core staged only. Legacy HTTP/JSON APIs and authorization still require review. No build or release." >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit Android integration separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/eden"
+          report="$RUNNER_TEMP/report"
+          git diff --name-status "$DEN_BASE" "$DEN_HEAD" -- src/android > "$report/android-files.txt"
+          git diff --binary "$DEN_BASE" "$DEN_HEAD" -- src/android > "$report/android-review.patch"
+          rc=0
+          git apply --3way --index "$report/android-review.patch" > "$report/android-apply.log" 2>&1 || rc=$?
+          echo "$rc" > "$report/android-apply-exit-code.txt"
+          git diff --name-only --diff-filter=U | tee "$report/android-conflicts.txt"
+          echo "Android changes are audit-only; not committed." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload review reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-port-review
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 14
