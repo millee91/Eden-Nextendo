@@ -1,0 +1,100 @@
+name: Prepare compatibility dependencies and test Android build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/core-build-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eden-nextendo-build-test
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.stage.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: port/core-wip
+          fetch-depth: 0
+      - name: Restore compatibility dependencies without replacing Eden libraries
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add den https://github.com/Dmr77680/Den2.git
+          git fetch --no-tags den main
+          base=20e7c13f0856dff28a80e1aede1f63a331ae93b4
+          git show "$base:cpmfile.json" > "$RUNNER_TEMP/old-cpm.json"
+          git show "$base:src/common/httplib.h" > src/common/httplib.h
+          git show "$base:CMakeModules/find/Findhttplib.cmake" > CMakeModules/find/Findhttplib.cmake
+          mkdir -p .patch/httplib
+          git show "$base:.patch/httplib/0001-mingw.patch" > .patch/httplib/0001-mingw.patch
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os
+          p = Path("cpmfile.json")
+          old = json.loads((Path(os.environ["RUNNER_TEMP"]) / "old-cpm.json").read_text())
+          new = json.loads(p.read_text())
+          for dep in ("httplib", "nlohmann"):
+              assert dep not in new or new[dep] == old[dep], dep
+              new[dep] = old[dep]
+          p.write_text(json.dumps(new, indent=4, sort_keys=True) + "\n")
+          def replace(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              assert s.count(old) == 1, (path, old)
+              p.write_text(s.replace(old, new))
+          replace("src/CMakeLists.txt", "add_subdirectory(common)", "AddJsonPackage(nlohmann)\nAddJsonPackage(httplib)\n\nadd_subdirectory(common)")
+          replace("src/common/CMakeLists.txt", "target_link_libraries(common PUBLIC Boost::filesystem Boost::context)", "target_link_libraries(common PUBLIC Boost::filesystem Boost::context httplib::httplib nlohmann_json::nlohmann_json)")
+          replace("src/core/CMakeLists.txt", "target_compile_definitions(core PUBLIC ENABLE_WEB_SERVICE)", "target_compile_definitions(core PUBLIC ENABLE_WEB_SERVICE)\n    target_link_libraries(core PUBLIC web_service)")
+          replace("src/web_service/CMakeLists.txt", "target_link_libraries(web_service PRIVATE common hydro::carbon jacinth::jacinth)", "target_link_libraries(web_service PRIVATE common hydro::carbon jacinth::jacinth httplib::httplib nlohmann_json::nlohmann_json)")
+          replace("src/android/app/build.gradle.kts", 'applicationId = "dev.eden.eden_emulator"', 'applicationId = "dev.eden.nextendo.experimental"')
+          PY
+          git add cpmfile.json src/CMakeLists.txt src/common/CMakeLists.txt src/common/httplib.h CMakeModules/find/Findhttplib.cmake .patch/httplib/0001-mingw.patch src/core/CMakeLists.txt src/web_service/CMakeLists.txt src/android/app/build.gradle.kts
+          git diff --cached --check
+          git -c user.name='Eden Nextendo port' -c user.email='actions@users.noreply.github.com' commit -m "WIP: restore pinned HTTP/JSON dependencies for DEN core"
+          git push origin HEAD:refs/heads/port/compat-wip
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  compile:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare Android build tools
+        shell: bash
+        run: |
+          set -e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" "platforms;android-36" "ndk;30.0.16248370"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools
+      - name: Compile experimental core only (no release)
+        shell: bash
+        run: |
+          set -o pipefail
+          sh .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Save diagnostic log only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: warn
+          retention-days: 7
