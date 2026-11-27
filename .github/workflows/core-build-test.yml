@@ -13,6 +13,12 @@ jobs:
   compile:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CCACHE: 'true'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
     permissions:
       contents: read
     steps:
@@ -33,14 +39,44 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" "platforms;android-36" "ndk;30.0.16248370"
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools
+          sudo apt-get install -y ninja-build glslang-tools ccache
+          ccache --version
+      - name: Restore C++ compiler cache
+        id: cache-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: eden-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            eden-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-
+      - name: Restore CPM sources
+        id: cache-cpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/cpm
+          key: eden-cpm-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+      - name: Restore Gradle dependencies and build cache
+        id: cache-gradle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-${{ hashFiles('src/android/**/*.gradle*', 'src/android/gradle/wrapper/gradle-wrapper.properties', 'src/android/gradle/libs.versions.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-${{ hashFiles('src/android/**/*.gradle*', 'src/android/gradle/wrapper/gradle-wrapper.properties', 'src/android/gradle/libs.versions.toml') }}-
+            eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-
+      - name: Initialize compiler cache statistics
+        run: ccache --zero-stats
       - name: Configure CMake before compiling Kotlin (generate SDL Java)
+        id: configure
         shell: bash
         run: |
           set -euo pipefail
           cd src/android
           chmod +x gradlew
-          ./gradlew ':app:configureCMakeRelWithDebInfo[arm64-v8a]' -Pnightly=false -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=false -DENABLE_UPDATE_CHECKER=OFF" --info 2>&1 | tee "$RUNNER_TEMP/configure.log"
+          ./gradlew ':app:configureCMakeRelWithDebInfo[arm64-v8a]' -Pnightly=false -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=true -DENABLE_UPDATE_CHECKER=OFF" --info 2>&1 | tee "$RUNNER_TEMP/configure.log"
           test -f ../../externals/generated/sdl/java/org/libsdl/app/SDL.java
           echo "SDL Java sources are available"
       - name: Compile experimental core only (no release)
@@ -48,6 +84,32 @@ jobs:
         run: |
           set -o pipefail
           sh -e .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report C++ compiler cache statistics
+        if: always()
+        run: |
+          ccache --show-stats | tee "$RUNNER_TEMP/ccache.log"
+          cat "$RUNNER_TEMP/ccache.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save C++ compiler cache even after failed builds
+        if: always() && !cancelled() && steps.cache-ccache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+      - name: Save CPM sources after successful configuration
+        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cache-cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/cpm
+          key: ${{ steps.cache-cpm.outputs.cache-primary-key }}
+      - name: Save Gradle cache even after failed builds
+        if: always() && !cancelled() && steps.cache-gradle.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: ${{ steps.cache-gradle.outputs.cache-primary-key }}
       - name: Save diagnostic log only
         if: always()
         uses: actions/upload-artifact@v4
@@ -56,5 +118,6 @@ jobs:
           path: |
             ${{ runner.temp }}/configure.log
             ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/ccache.log
           if-no-files-found: warn
           retention-days: 7
