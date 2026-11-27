@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: port/compat-wip
+          ref: f7b13b4417a591793e347fe96bff0b08722b259b
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
