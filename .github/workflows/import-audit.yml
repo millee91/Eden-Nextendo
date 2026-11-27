@@ -1,0 +1,71 @@
+name: Import Eden and audit Nextendo port
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eden-nextendo-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      EDEN_SHA: 1cd2ecd562c5679c3220129259b64d3f38b862cf
+      DEN_BASE: 20e7c13f0856dff28a80e1aede1f63a331ae93b4
+      DEN_HEAD: ecb1273661c0b2859811db580de629e8c0995bed
+    steps:
+      - name: Fetch pinned source and prepare reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          git init "$RUNNER_TEMP/eden"
+          cd "$RUNNER_TEMP/eden"
+          git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
+          git remote add den https://github.com/Dmr77680/Den2.git
+          git fetch --no-tags upstream master
+          git fetch --no-tags den main
+          git cat-file -e "$EDEN_SHA^{commit}"
+          git merge-base --is-ancestor "$EDEN_SHA" upstream/master
+          git merge-base --is-ancestor "$DEN_BASE" "$DEN_HEAD"
+          git merge-base --is-ancestor "$DEN_BASE" "$EDEN_SHA"
+          git log -1 --format=fuller "$EDEN_SHA" > "$RUNNER_TEMP/report/eden.txt"
+          git diff --stat "$DEN_BASE" "$DEN_HEAD" > "$RUNNER_TEMP/report/den-stat.txt"
+          git diff --name-status "$DEN_BASE" "$DEN_HEAD" > "$RUNNER_TEMP/report/den-files.txt"
+          git log --oneline "$DEN_BASE..$DEN_HEAD" > "$RUNNER_TEMP/report/den-commits.txt"
+          git diff --stat "$DEN_BASE" "$EDEN_SHA" > "$RUNNER_TEMP/report/eden-since-fork.txt"
+          # Audit candidate only: exclude graphics, memory and Android UI until
+          # their mixed-purpose changes can be reviewed hunk by hunk.
+          git diff --binary "$DEN_BASE" "$DEN_HEAD" -- src/common src/core src/web_service docs/nextendo_versions.json ':!src/core/memory.cpp' ':!src/web_service/population_scraper_client.cpp' ':!src/web_service/population_scraper_client.h' > "$RUNNER_TEMP/report/core-candidate.patch"
+          git checkout --detach "$EDEN_SHA"
+          git -c user.name=Audit -c user.email=audit@example.invalid apply --3way --index "$RUNNER_TEMP/report/core-candidate.patch" > "$RUNNER_TEMP/report/apply.log" 2>&1 || true
+          git status --short > "$RUNNER_TEMP/report/status.txt"
+          git diff --name-only --diff-filter=U > "$RUNNER_TEMP/report/conflicts.txt"
+          git diff --cached --stat > "$RUNNER_TEMP/report/staged-stat.txt"
+          echo "Audit only: no patched binaries or source branches published." >> "$GITHUB_STEP_SUMMARY"
+          echo "Conflicts:" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/report/conflicts.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Import unmodified Eden snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/eden"
+          git remote add destination "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push destination "$EDEN_SHA:refs/heads/upstream-nightly"
+      - name: Upload audit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextendo-port-audit
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 7
