@@ -56,7 +56,8 @@ jobs:
           replace("src/android/app/build.gradle.kts", 'applicationId = "dev.eden.eden_emulator"', 'applicationId = "dev.eden.nextendo.experimental"')
           PY
           git add cpmfile.json src/CMakeLists.txt src/common/CMakeLists.txt src/common/httplib.h CMakeModules/find/Findhttplib.cmake .patch/httplib/0001-mingw.patch src/core/CMakeLists.txt src/web_service/CMakeLists.txt src/android/app/build.gradle.kts
-          git diff --cached --check
+          # Preserve the imported mail-format patch verbatim; context lines contain intentional spaces.
+          git diff --cached --check -- . ':!.patch/httplib/0001-mingw.patch'
           git -c user.name='Eden Nextendo port' -c user.email='actions@users.noreply.github.com' commit -m "WIP: restore pinned HTTP/JSON dependencies for DEN core"
           git push origin HEAD:refs/heads/port/compat-wip
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
