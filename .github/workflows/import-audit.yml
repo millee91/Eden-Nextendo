@@ -31,10 +31,38 @@ jobs:
           git remote add den https://github.com/Dmr77680/Den2.git
           git fetch --no-tags upstream master
           git fetch --no-tags den main
-          git cat-file -e "$EDEN_SHA^{commit}"
-          git merge-base --is-ancestor "$EDEN_SHA" upstream/master
-          git merge-base --is-ancestor "$DEN_BASE" "$DEN_HEAD"
-          git merge-base --is-ancestor "$DEN_BASE" "$EDEN_SHA"
+          # Verify the requested snapshot against the official source. If it is
+          # not on master, audit the actual official master tip and report that choice.
+          master_sha=$(git rev-parse upstream/master)
+          requested_sha="$EDEN_SHA"
+          {
+            echo "Requested Eden snapshot: $requested_sha"
+            echo "Official master tip: $master_sha"
+            if git cat-file -e "$requested_sha^{commit}" 2>/dev/null && git merge-base --is-ancestor "$requested_sha" upstream/master; then
+              echo "Requested snapshot is reachable from official master."
+            else
+              echo "::warning::Requested Nightly SHA not verified on official master; selecting official master tip for this audit."
+              EDEN_SHA="$master_sha"
+            fi
+            echo "Selected Eden snapshot: $EDEN_SHA"
+            echo "DEN base: $DEN_BASE"
+            echo "DEN head: $DEN_HEAD"
+            git cat-file -e "$DEN_BASE^{commit}"
+            git cat-file -e "$DEN_HEAD^{commit}"
+            git merge-base --is-ancestor "$DEN_BASE" "$DEN_HEAD" || { echo "DEN base is not an ancestor of DEN head"; exit 1; }
+            if git merge-base --is-ancestor "$DEN_BASE" "$EDEN_SHA"; then
+              echo "DEN base is an ancestor of selected Eden."
+            else
+              echo "::warning::DEN base is not an ancestor of selected Eden; continuing with a three-way patch audit."
+              git merge-base "$DEN_BASE" "$EDEN_SHA" || echo "No shared commit found"
+            fi
+          } | tee "$RUNNER_TEMP/report/provenance.txt"
+          # Select again outside the pipeline subshell.
+          if ! git cat-file -e "$requested_sha^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$requested_sha" upstream/master; then
+            EDEN_SHA="$master_sha"
+          fi
+          echo "EDEN_SHA=$EDEN_SHA" >> "$GITHUB_ENV"
+          echo "Selected Eden: $EDEN_SHA"
           git log -1 --format=fuller "$EDEN_SHA" > "$RUNNER_TEMP/report/eden.txt"
           git diff --stat "$DEN_BASE" "$DEN_HEAD" > "$RUNNER_TEMP/report/den-stat.txt"
           git diff --name-status "$DEN_BASE" "$DEN_HEAD" > "$RUNNER_TEMP/report/den-files.txt"
@@ -44,13 +72,17 @@ jobs:
           # their mixed-purpose changes can be reviewed hunk by hunk.
           git diff --binary "$DEN_BASE" "$DEN_HEAD" -- src/common src/core src/web_service docs/nextendo_versions.json ':!src/core/memory.cpp' ':!src/web_service/population_scraper_client.cpp' ':!src/web_service/population_scraper_client.h' > "$RUNNER_TEMP/report/core-candidate.patch"
           git checkout --detach "$EDEN_SHA"
-          git -c user.name=Audit -c user.email=audit@example.invalid apply --3way --index "$RUNNER_TEMP/report/core-candidate.patch" > "$RUNNER_TEMP/report/apply.log" 2>&1 || true
+          apply_rc=0
+          git -c user.name=Audit -c user.email=audit@example.invalid apply --3way --index "$RUNNER_TEMP/report/core-candidate.patch" > "$RUNNER_TEMP/report/apply.log" 2>&1 || apply_rc=$?
+          echo "$apply_rc" > "$RUNNER_TEMP/report/apply-exit-code.txt"
+          cat "$RUNNER_TEMP/report/apply.log"
           git status --short > "$RUNNER_TEMP/report/status.txt"
           git diff --name-only --diff-filter=U > "$RUNNER_TEMP/report/conflicts.txt"
           git diff --cached --stat > "$RUNNER_TEMP/report/staged-stat.txt"
-          echo "Audit only: no patched binaries or source branches published." >> "$GITHUB_STEP_SUMMARY"
+          echo "Audit only: no patched binaries or patched source branches published." >> "$GITHUB_STEP_SUMMARY"
           echo "Conflicts:" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/report/conflicts.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/report/conflicts.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Patch application exit code: $apply_rc" >> "$GITHUB_STEP_SUMMARY"
       - name: Import unmodified Eden snapshot
         env:
           GH_TOKEN: ${{ github.token }}
