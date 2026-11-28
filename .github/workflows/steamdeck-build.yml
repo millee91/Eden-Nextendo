@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
-      - name: Apply portable NAX debug logging fix
+      - name: Apply portable Linux logging fixes
         shell: bash
         run: |
           set -euo pipefail
@@ -43,9 +43,25 @@ jobs:
           if s.count(old) != 1:
               raise SystemExit("Pinned NAX source changed; review portable logging fix")
           p.write_text(s.replace(old, new))
+
+          p = Path("src/core/hle/service/nifm/nifm.cpp")
+          s = p.read_text()
+          old = 'LOG_INFO(Service_NIFM, "ssid={} lenght={}", wifi.ssid, wifi.ssid_length);'
+          new = 'LOG_INFO(Service_NIFM, "ssid={} length={}", std::string_view(wifi.ssid.data(), wifi.ssid_length), wifi.ssid_length);'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NIFM source changed; review SSID logging fix")
+          s = s.replace(old, new)
+          old = 'static_cast<u8>(std::min<size_t>(std::strlen(net_state.ssid), net_name.size()));'
+          new = 'static_cast<u8>(std::min<size_t>(std::strlen(net_state.ssid), wifi.ssid.size()));'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NIFM source changed; review SSID length bound")
+          s = s.replace(old, new)
+          if '#include <string_view>' not in s:
+              s = s.replace('#include <optional>\n', '#include <optional>\n#include <string_view>\n')
+          p.write_text(s)
           PY
           git diff --check
-          git diff -- src/core/file_sys/xts_archive.cpp
+          git diff -- src/core/file_sys/xts_archive.cpp src/core/hle/service/nifm/nifm.cpp
       - name: Install Linux build dependencies
         shell: bash
         run: |
