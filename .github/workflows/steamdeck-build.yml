@@ -91,7 +91,7 @@ jobs:
             -DYUZU_USE_BUNDLED_SIRIT=OFF -DYUZU_DISABLE_LLVM=ON \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DYUZU_CMD=OFF \
             -DYUZU_ROOM_STANDALONE=OFF -DYUZU_INSTALL_UDEV_RULES=OFF \
-            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID= \
+            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS \
             2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
       - name: Compile Qt desktop emulator
         shell: bash
