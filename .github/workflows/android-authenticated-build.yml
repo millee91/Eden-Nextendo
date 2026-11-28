@@ -1,0 +1,227 @@
+name: Android Nextendo authenticated TLS build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-authenticated-build.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eden-nextendo-authenticated-build
+  cancel-in-progress: false
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CCACHE: 'true'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9eb8db12434985d16a75a249bd318bd7b26935a3
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Enforce authenticated game TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/core/hle/service/ssl/ssl_backend_openssl.cpp")
+          s = p.read_text()
+          start = s.index("            // Match DEN2:")
+          end = s.index("        }", start)
+          s = s[:start] + """            const char* host = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+                      if (!host || !*host || SSL_set1_host(ssl, host) != 1) {
+                          return ResultInternalError;
+                      }
+                      skip_cert_verification = false;
+                      SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
+          """ + s[end:]
+          s = s.replace("gets recovered SNI, ALPN and DEN2-compatible TLS without server authentication.", "gets recovered SNI, ALPN and authenticated TLS.")
+          s = s.replace("        // This is an explicitly accepted risk for private experimental game transport only.\n", "")
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Default emulated airplane mode to off
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/settings.h")
+          s = p.read_text()
+          old = 'SwitchableSetting<bool> airplane_mode{linkage, true, "airplane_mode", Category::Network};'
+          new = 'SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode setting changed upstream; review default")
+          PY
+          git diff --check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare Android build tools
+        shell: bash
+        run: |
+          set -e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" "platforms;android-36" "ndk;30.0.16248370"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build glslang-tools ccache
+          ccache --version
+      - name: Restore C++ compiler cache
+        id: cache-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: eden-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            eden-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-
+      - name: Restore CPM sources
+        id: cache-cpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/cpm
+          key: eden-cpm-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+      - name: Restore Gradle dependencies and build cache
+        id: cache-gradle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-${{ hashFiles('src/android/**/*.gradle*', 'src/android/gradle/wrapper/gradle-wrapper.properties', 'src/android/gradle/libs.versions.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-${{ hashFiles('src/android/**/*.gradle*', 'src/android/gradle/wrapper/gradle-wrapper.properties', 'src/android/gradle/libs.versions.toml') }}-
+            eden-gradle-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-
+      - name: Initialize compiler cache statistics
+        run: ccache --zero-stats
+      - name: Configure CMake before compiling Kotlin (generate SDL Java)
+        id: configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd src/android
+          chmod +x gradlew
+          ./gradlew ':app:configureCMakeRelWithDebInfo[arm64-v8a]' -Pnightly=false -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=true -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS" --info 2>&1 | tee "$RUNNER_TEMP/configure.log"
+          test -f ../../externals/generated/sdl/java/org/libsdl/app/SDL.java
+          echo "SDL Java sources are available"
+      - name: Compile experimental core only (no release)
+        shell: bash
+        run: |
+          set -o pipefail
+          sh -e .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Verify registered experimental APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=artifacts/app-mainline-relWithDebInfo.apk
+          test -s "$apk"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          test -n "$aapt"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='dev.eden.nextendo.experimental.relWithDebInfo'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
+          sha256sum "$apk" > "$RUNNER_TEMP/apk-sha256.txt"
+      - name: Save private Nextendo test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eden-Nextendo-All-Titles-Online-arm64
+          path: |
+            artifacts/app-mainline-relWithDebInfo.apk
+            ${{ runner.temp }}/apk-sha256.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report C++ compiler cache statistics
+        if: always()
+        run: |
+          ccache --show-stats | tee "$RUNNER_TEMP/ccache.log"
+          cat "$RUNNER_TEMP/ccache.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save C++ compiler cache even after failed builds
+        if: always() && !cancelled() && steps.cache-ccache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+      - name: Save CPM sources after successful configuration
+        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cache-cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/cpm
+          key: ${{ steps.cache-cpm.outputs.cache-primary-key }}
+      - name: Save Gradle cache even after failed builds
+        if: always() && !cancelled() && steps.cache-gradle.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            ~/.gradle/wrapper
+          key: ${{ steps.cache-gradle.outputs.cache-primary-key }}
+      - name: Save diagnostic log only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-build-log
+          path: |
+            ${{ runner.temp }}/configure.log
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/ccache.log
+            ${{ runner.temp }}/apk-badging.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  release:
+    name: Publish successful private Android prerelease
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 9eb8db12434985d16a75a249bd318bd7b26935a3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Eden-Nextendo-All-Titles-Online-arm64
+          path: release-input
+      - name: Verify and publish APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          mapfile -t apks < <(find release-input -type f -name 'app-mainline-relWithDebInfo.apk')
+          mapfile -t sums < <(find release-input -type f -name 'apk-sha256.txt')
+          test "${#apks[@]}" -eq 1
+          test "${#sums[@]}" -eq 1
+          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
+          actual="$(sha256sum "${apks[0]}" | awk '{print $1}')"
+          test "$expected" = "$actual"
+          mkdir -p release-output
+          cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
+          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
+          tag="android-authenticated-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          cat > release-notes.md <<EOF
+          Private experimental Android ARM64 build.
+          
+          - Nextendo transport enabled for all titles after account sign-in.
+          - Server-side game, version and account support still applies. MHGU lobby creation was confirmed by the tester on the previous build; other titles are unverified.
+          - Redirected game TLS requires certificate and hostname verification. Online compatibility is unverified.
+          - Source: $SOURCE_SHA
+          - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+          
+          SHA256 checksum included. Not a public or production release.
+          EOF
+          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo Android authenticated TLS - build ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md --prerelease --latest=false
