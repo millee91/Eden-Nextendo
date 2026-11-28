@@ -74,6 +74,20 @@ jobs:
           echo "CC=clang-19" >> "$GITHUB_ENV"
           echo "CXX=clang++-19" >> "$GITHUB_ENV"
           clang++-19 --version
+      - name: Discover and validate software Vulkan driver before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg -L mesa-vulkan-drivers > "$RUNNER_TEMP/mesa-vulkan-files.txt"
+          icd=$(awk '/\/(lvp|lavapipe)_icd[^/]*\.json$/ && !found {print; found=1}' "$RUNNER_TEMP/mesa-vulkan-files.txt")
+          if [ -z "$icd" ] || [ ! -s "$icd" ]; then
+            cat "$RUNNER_TEMP/mesa-vulkan-files.txt"
+            echo "::error::Mesa software Vulkan ICD manifest not found"
+            exit 1
+          fi
+          echo "Software Vulkan ICD: $icd"
+          cat "$icd"
+          echo "EDEN_SMOKE_VULKAN_ICD=$icd" >> "$GITHUB_ENV"
       - name: Restore Qt SDK
         id: qt
         uses: actions/cache@v4
@@ -232,7 +246,7 @@ jobs:
           test -s "$image"
           file "$image"
           chmod +x "$image"
-          icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          icd="$EDEN_SMOKE_VULKAN_ICD"
           test -s "$icd"
           export VK_DRIVER_FILES="$icd"
           export VK_ICD_FILENAMES="$icd"
