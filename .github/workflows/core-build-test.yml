@@ -76,15 +76,15 @@ jobs:
           set -euo pipefail
           cd src/android
           chmod +x gradlew
-          ./gradlew ':app:configureCMakeRelWithDebInfo[arm64-v8a]' -Pnightly=false -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=true -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=" --info 2>&1 | tee "$RUNNER_TEMP/configure.log"
+          ./gradlew ':app:configureCMakeRelWithDebInfo[arm64-v8a]' -Pnightly=false -PYUZU_ANDROID_ARGS="-DUSE_CCACHE=true -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS" --info 2>&1 | tee "$RUNNER_TEMP/configure.log"
           test -f ../../externals/generated/sdl/java/org/libsdl/app/SDL.java
           echo "SDL Java sources are available"
       - name: Compile experimental core only (no release)
         shell: bash
         run: |
           set -o pipefail
-          sh -e .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID= 2>&1 | tee "$RUNNER_TEMP/build.log"
-      - name: Verify unregistered diagnostic APK
+          sh -e .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Verify registered experimental APK
         shell: bash
         run: |
           set -euo pipefail
@@ -96,10 +96,10 @@ jobs:
           grep -F "package: name='dev.eden.nextendo.experimental.relWithDebInfo'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
           sha256sum "$apk" > "$RUNNER_TEMP/apk-sha256.txt"
-      - name: Save private offline diagnostic APK
+      - name: Save private Nextendo test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Eden-Nextendo-unregistered-arm64
+          name: Eden-Nextendo-registered-arm64
           path: |
             artifacts/app-mainline-relWithDebInfo.apk
             ${{ runner.temp }}/apk-sha256.txt
