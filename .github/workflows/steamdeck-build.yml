@@ -30,6 +30,22 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Apply portable NAX debug logging fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/core/file_sys/xts_archive.cpp")
+          s = p.read_text()
+          old = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_id);'
+          new = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, Common::HexToString(nca_id, false));'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NAX source changed; review portable logging fix")
+          p.write_text(s.replace(old, new))
+          PY
+          git diff --check
+          git diff -- src/core/file_sys/xts_archive.cpp
       - name: Install Linux build dependencies
         shell: bash
         run: |
