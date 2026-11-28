@@ -1,4 +1,4 @@
-name: Test Android build (compatibility branch)
+name: Android Nextendo online build and private release
 on:
   workflow_dispatch:
   push:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 64c982b8c09069c666ffea8573bbe2385c9ed5ad
+          ref: 9eb8db12434985d16a75a249bd318bd7b26935a3
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
@@ -115,7 +115,7 @@ jobs:
       - name: Save private Nextendo test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Eden-Nextendo-MHGU-DEN2-TLS-test-arm64
+          name: Eden-Nextendo-All-Titles-Online-arm64
           path: |
             artifacts/app-mainline-relWithDebInfo.apk
             ${{ runner.temp }}/apk-sha256.txt
@@ -159,3 +159,47 @@ jobs:
             ${{ runner.temp }}/apk-badging.txt
           if-no-files-found: warn
           retention-days: 7
+
+  release:
+    name: Publish successful private Android prerelease
+    needs: compile
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 9eb8db12434985d16a75a249bd318bd7b26935a3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Eden-Nextendo-All-Titles-Online-arm64
+          path: release-input
+      - name: Verify and publish APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          mapfile -t apks < <(find release-input -type f -name 'app-mainline-relWithDebInfo.apk')
+          mapfile -t sums < <(find release-input -type f -name 'apk-sha256.txt')
+          test "${#apks[@]}" -eq 1
+          test "${#sums[@]}" -eq 1
+          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
+          actual="$(sha256sum "${apks[0]}" | awk '{print $1}')"
+          test "$expected" = "$actual"
+          mkdir -p release-output
+          cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
+          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
+          tag="android-online-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          cat > release-notes.md <<EOF
+          Private experimental Android ARM64 build.
+          
+          - Nextendo transport enabled for all titles after account sign-in.
+          - Server-side game, version and account support still applies. MHGU lobby creation was confirmed by the tester on the previous build; other titles are unverified.
+          - As in DEN2, redirected game TLS encrypts traffic but does not authenticate the server. Account OAuth remains separate.
+          - Source: $SOURCE_SHA
+          - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+          
+          SHA256 checksum included. Not a public or production release.
+          EOF
+          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo Android Online - build ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md --prerelease --latest=false
