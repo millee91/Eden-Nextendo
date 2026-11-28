@@ -28,6 +28,22 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Default emulated airplane mode to off
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/settings.h")
+          s = p.read_text()
+          old = 'SwitchableSetting<bool> airplane_mode{linkage, true, "airplane_mode", Category::Network};'
+          new = 'SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode setting changed upstream; review default")
+          PY
+          git diff --check
       - name: Verify public Nextendo game CA before compilation
         shell: bash
         run: |
