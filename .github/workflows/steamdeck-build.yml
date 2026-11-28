@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euxo pipefail
           sudo apt-get update
-          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
+          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
           python3 -m venv "$RUNNER_TEMP/eden-tools"
           "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
           echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
@@ -224,19 +224,55 @@ jobs:
           chmod +x AppDir/AppRun
           ARCH=x86_64 appimagetool-x86_64.AppImage AppDir artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage
           sha256sum artifacts/*.AppImage > artifacts/SHA256SUMS.txt
-      - name: Verify AppImage and run version smoke test
+      - name: Verify AppImage and launch Qt desktop in virtual X11
         shell: bash
         run: |
           set -euxo pipefail
-          image=artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage
+          image="$GITHUB_WORKSPACE/artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage"
           test -s "$image"
           file "$image"
           chmod +x "$image"
-          env -u LD_LIBRARY_PATH QT_QPA_PLATFORM=offscreen timeout 60 "$image" --version | tee "$RUNNER_TEMP/linux-version.log"
+          icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          test -s "$icd"
+          export VK_DRIVER_FILES="$icd"
+          export VK_ICD_FILENAMES="$icd"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/smoke-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/smoke-data"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/smoke-cache"
+          env -u LD_LIBRARY_PATH QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" bash -euo pipefail -c '
+            setsid "$1" > "$RUNNER_TEMP/linux-version.log" 2>&1 &
+            pid=$!
+            trap "kill -- -$pid 2>/dev/null || true; wait $pid 2>/dev/null || true; cat \"$RUNNER_TEMP/linux-version.log\"" EXIT
+            for i in $(seq 1 60); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "AppImage exited before showing the main window"
+                exit 1
+              fi
+              if window=$(xdotool search --onlyvisible --name "[Ee][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
+                xdotool getwindowname "$window"
+                sleep 3
+                kill -0 "$pid"
+                echo "Eden desktop window opened successfully"
+                exit 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for Eden desktop window"
+            exit 1
+          ' _ "$image"
       - name: Save private Steam Deck diagnostic AppImage
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-SteamDeck-x86_64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve packaged AppImage if launch test fails (unverified)
+        if: failure() && hashFiles('artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eden-Nextendo-SteamDeck-unverified-diagnostic
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
