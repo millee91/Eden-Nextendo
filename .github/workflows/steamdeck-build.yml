@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euxo pipefail
           sudo apt-get update
-          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
+          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
           python3 -m venv "$RUNNER_TEMP/eden-tools"
           "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
           echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
@@ -91,6 +91,16 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$qt" >> "$GITHUB_ENV"
           echo "QMAKE=$qt/bin/qmake" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$qt/lib" >> "$GITHUB_ENV"
+      - name: Check Qt XCB runtime dependencies before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          qt="$RUNNER_TEMP/Qt/6.8.3/gcc_64"
+          ldd "$qt/plugins/platforms/libqxcb.so" | tee "$RUNNER_TEMP/qt-xcb-deps.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/qt-xcb-deps.txt"; then
+            echo "::error::Qt XCB runtime dependency missing"
+            exit 1
+          fi
       - name: Build pinned libva with FFmpeg-compatible symbols
         shell: bash
         run: |
