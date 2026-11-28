@@ -1,0 +1,58 @@
+name: Nextendo MHGU public TLS probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/nextendo-tls-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect public certificates without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > root.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIDUzCCAjugAwIBAgIUe2MLLv0r9SUfUu/Y3QCzveSq6eswDQYJKoZIhvcNAQEL
+          BQAwMTEcMBoGA1UEAwwTTmV4dGVuZG8gTmV0d29yayBDQTERMA8GA1UECgwITmV4
+          dGVuZG8wHhcNMjYwNjMwMTk0OTM0WhcNMzYwNjI3MTk0OTM0WjAxMRwwGgYDVQQD
+          DBNOZXh0ZW5kbyBOZXR3b3JrIENBMREwDwYDVQQKDAhOZXh0ZW5kbzCCASIwDQYJ
+          KoZIhvcNAQEBBQADggEPADCCAQoCggEBAMJWnrQ4xsG7V+y0vmzqT9NVLf8yJhbQ
+          gpCEYleo2rV6IwCB499spgdzet7pOV64TSa67maF+wqBSfBJ2k0Vy3ceQCTJAFs3
+          orpWE6GcCIGoj18CSYQgeCm8ih4rNRECTYo/cKlDKeeZ+jL+JKSYc1HngZ78ORie
+          YZMJ0L2liWrbvoKvvYJ0tbOm7Cth9GWcS3IKGv1IB0Kc+qDAa2mVZ6fv7N2DJEGh
+          OMgqTebxrkI04VQk5E35fgO83dgrH/nj1Wt4oYRTOJtj5bQCLpKztggmUxYiTNUo
+          aawGWRKH4nmeBwR7sVM8SVkk77j/FSYFC5ZJRsjgHAmiAAv0lpCBM0sCAwEAAaNj
+          MGEwHQYDVR0OBBYEFAzPy4p77XJCgBJkQXYZ1WQy63FHMB8GA1UdIwQYMBaAFAzP
+          y4p77XJCgBJkQXYZ1WQy63FHMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQD
+          AgEGMA0GCSqGSIb3DQEBCwUAA4IBAQCKt6g4McjcBCEGysAGf0kREMdA/mpPaaId
+          NGACL82AnPP7yeS6lFpAhYTB0nYik2etVGyzSym3WumPNCedIcT/9HmvzBdoXXIi
+          lIzzg3kndbkCrYQgoM6yeV6pPoJY5Xe0iISEUsMZdSJo2CTpL2pnoD4DVmmtz/iK
+          j/x/8+UbhQmAiVEEgfZAqgiwZ79E1639QKtpeWiX7iDopC+mZJtcmDIak/SX4i3k
+          xiEuumNCYO+o9cKzFLUqsbxMHdAE6FIBrurc8grhOawAqpRG/gJgc1uZkmkg4tez
+          ERdWDQSMRaS1/hySxRaKZxh2scmfDlpexIo0hgO5FTxb5tDylvMt
+          -----END CERTIFICATE-----
+          PEM
+          openssl x509 -in root.pem -noout -subject -issuer -fingerprint -sha256
+          host=g2896bd04-lp1.s.n.srv.nintendo.net
+          getent ahostsv4 nex.nextendo.network
+          for sni in "$host" nex.nextendo.network; do
+            echo "=== SNI $sni ==="
+            timeout 15 openssl s_client -connect nex.nextendo.network:443 -servername "$sni" -showcerts -CAfile root.pem -verify_hostname "$sni" </dev/null > "$sni.txt" 2>&1 || true
+            sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' "$sni.txt" > "$sni.pem"
+            grep -E 'Verify return code|verify error|Verification error|Protocol|Cipher|connect:' "$sni.txt" || true
+            if test -s "$sni.pem"; then
+              openssl x509 -in "$sni.pem" -noout -subject -issuer -dates -fingerprint -sha256 -ext subjectAltName || true
+              openssl verify -CAfile root.pem -verify_hostname "$sni" "$sni.pem" || true
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-tls-probe
+          path: |
+            *.pem
+            *.txt
