@@ -45,7 +45,12 @@ jobs:
           # Master is a diagnostic candidate, not proof of a published Nightly.
           git checkout --detach upstream/master
           git apply --3way --index "$report/unified.patch" > "$report/apply.log" 2>&1 || { git diff --name-only --diff-filter=U > "$report/conflicts.txt"; cat "$report/apply.log"; exit 1; }
-          git diff --cached --check
+          # Mail-format patch contains intentional context spaces and signature delimiter.
+          # Exempt only the exact reviewed blob; reject any changed version.
+          expected=$(git rev-parse "$android:.patch/httplib/0001-mingw.patch")
+          actual=$(git rev-parse ":.patch/httplib/0001-mingw.patch")
+          test "$expected" = "$actual"
+          git diff --cached --check -- . ':!.patch/httplib/0001-mingw.patch'
           git diff --cached --stat > "$report/candidate-stat.txt"
           echo 'Audit only: official Nightly release selection, signing and runtime approval still required. No binaries or releases.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
