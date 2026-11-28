@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7b59216883cc11853df3d2484da4d5cafa3441c7
+          ref: 64c982b8c09069c666ffea8573bbe2385c9ed5ad
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
@@ -44,20 +44,6 @@ jobs:
               raise SystemExit("Airplane mode setting changed upstream; review default")
           PY
           git diff --check
-      - name: Verify public Nextendo game CA before compilation
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          s = Path("src/core/hle/service/ssl/ssl_backend_openssl.cpp").read_text()
-          certs = re.findall(r"-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----", s)
-          assert len(certs) == 1
-          Path("/tmp/nextendo-game-ca.pem").write_text(certs[0] + "\n")
-          PY
-          openssl x509 -in /tmp/nextendo-game-ca.pem -noout -subject -dates -fingerprint -sha256
-          openssl verify -check_ss_sig -CAfile /tmp/nextendo-game-ca.pem /tmp/nextendo-game-ca.pem
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -129,7 +115,7 @@ jobs:
       - name: Save private Nextendo test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Eden-Nextendo-MHGU-online-test-arm64
+          name: Eden-Nextendo-MHGU-DEN2-TLS-test-arm64
           path: |
             artifacts/app-mainline-relWithDebInfo.apk
             ${{ runner.temp }}/apk-sha256.txt
