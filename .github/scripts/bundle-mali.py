@@ -19,7 +19,7 @@ REPOS = {
     "malisx2": ("bmdhacks/malisx2", r"malisx2-.*\.zip"),
     "faux123": ("faux123/panvk-faux123-driver-rg556", r"panvk_faux123_.*\.adpkg\.zip"),
     "jimvulkan": ("JimVulkan/mali-panvk", r"mali-panvk-.*\.zip"),
-    "fristone": ("FristOneRR/FristOneRR-Panvk-Driver", r"PanVK-FristOneRR-.*\.zip"),
+    "fristone": ("FristOneRR/FristOneRR-Panvk-Driver", r"(?:PanVK-FristOneRR-.*|Panvk-Mali-G57-beta_[0-9]+\.[0-9]+\.[0-9]+)\.zip"),
 }
 MAX_ZIP = 100 * 1024 * 1024
 MAX_UNPACKED = 250 * 1024 * 1024
