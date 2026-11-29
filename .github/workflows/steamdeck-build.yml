@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ff4eb5fd1cd8b939d167a666abdd363cac450931
+          ref: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
@@ -343,7 +343,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SOURCE_SHA: ff4eb5fd1cd8b939d167a666abdd363cac450931
+      SOURCE_SHA: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
     steps:
       - uses: actions/download-artifact@v4
         with:
