@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
           curl -fsSL --retry 3 --max-time 60 'https://git.eden-emu.dev/api/v1/repos/eden-ci/nightly/releases?limit=20' > "$RUNNER_TEMP/nightlies.json"
-          tag="$(jq -er '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9a-f]{10}$"))) ] | sort_by(.published_at) | last | .tag_name' "$RUNNER_TEMP/nightlies.json")"
+          tag="$(jq -er '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+[.][0-9a-f]{10}$"))) ] | sort_by(.published_at) | last | .tag_name' "$RUNNER_TEMP/nightlies.json")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9a-f]{10}$ ]]
           short="${tag##*.}"
           git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
