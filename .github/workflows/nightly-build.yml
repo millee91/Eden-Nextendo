@@ -137,6 +137,30 @@ jobs:
               raise SystemExit("Airplane mode setting changed upstream; review default")
           PY
           git diff --check
+      - name: Checkout trusted bundling script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: nextendo-ci-config
+          persist-credentials: false
+      - name: Restore cached Mali driver archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nextendo-mali-cache
+          key: nextendo-mali-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            nextendo-mali-v1-
+      - name: Bundle newest four Mali releases (prereleases included)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 nextendo-ci-config/.github/scripts/bundle-mali.py --source .
+          rm -rf nextendo-ci-config
+          git diff --check
+          cp src/android/app/src/main/assets/bundled_mali_drivers/manifest.json "$RUNNER_TEMP/mali-drivers.json"
+          cat "$RUNNER_TEMP/mali-drivers.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -206,6 +230,18 @@ jobs:
           grep -F "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
           apksigner="$(dirname "$aapt")/apksigner"
           "$apksigner" verify --print-certs "$apk"
+          python3 - "$apk" <<'PY'
+          import json, sys, zipfile, hashlib
+          from pathlib import Path
+          manifest = json.loads((Path(__import__("os").environ["RUNNER_TEMP"]) / "mali-drivers.json").read_text())
+          assert len(manifest) == 4
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              prefix = "assets/bundled_mali_drivers/"
+              for item in manifest:
+                  assert hashlib.sha256(z.read(prefix + item["bundled_file"])).hexdigest() == item["sha256"]
+                  assert prefix + item["license_notice_dir"] + "/LICENSE" in z.namelist()
+              assert json.loads(z.read(prefix + "manifest.json")) == manifest
+          PY
           sha256sum "$apk" > "$RUNNER_TEMP/apk-sha256.txt"
       - name: Save private Nextendo test APK
         uses: actions/upload-artifact@v4
@@ -214,6 +250,7 @@ jobs:
           path: |
             artifacts/app-mainline-relWithDebInfo.apk
             ${{ runner.temp }}/apk-sha256.txt
+            ${{ runner.temp }}/mali-drivers.json
           if-no-files-found: error
           retention-days: 7
       - name: Report C++ compiler cache statistics
@@ -631,7 +668,10 @@ jobs:
           expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
           actual="$(sha256sum "${apks[0]}" | awk '{print $1}')"
           test "$expected" = "$actual"
+          mapfile -t manifests < <(find release-input -type f -name mali-drivers.json)
+          test "${#manifests[@]}" -eq 1
           mkdir -p release-output
+          cp "${manifests[0]}" release-output/mali-drivers.json
           cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
           (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
           tag="nightly-$NIGHTLY_TAG-android"
@@ -648,7 +688,9 @@ jobs:
           
           SHA256 checksum included. Not a public or production release.
           EOF
-          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
+          printf '\nBundled Mali drivers (including prereleases):\n' >> release-notes.md
+          jq -r '.[] | "- \(.repository) \(.tag) (prerelease: \(.prerelease))"' release-output/mali-drivers.json >> release-notes.md
+          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/mali-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
 
   release_steamdeck:
     name: Publish successful private Steam Deck prerelease

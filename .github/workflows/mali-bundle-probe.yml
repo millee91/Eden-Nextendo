@@ -1,0 +1,25 @@
+name: Mali driver bundle validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/scripts/bundle-mali.py', '.github/workflows/mali-bundle-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate driver ZIPs and release notices without executing them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/bundle-mali.py --source "$RUNNER_TEMP/mali-probe" --probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mali-driver-manifest
+          path: ${{ runner.temp }}/mali-probe/src/android/app/src/main/assets/bundled_mali_drivers/manifest.json
+          if-no-files-found: error
