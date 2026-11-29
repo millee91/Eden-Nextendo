@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle latest published ARM64 Mali driver packages, including prereleases.
+"""Bundle the latest stable and latest prerelease ARM64 Mali driver per repository.
 Run only in trusted CI; never execute downloaded driver code on the runner.
 """
 import argparse
@@ -159,47 +159,53 @@ def main():
     require(not list(out.glob("*.zip")), "Bundled directory unexpectedly contains archives")
     manifest = []
     for key, (repo, pattern) in REPOS.items():
-        releases = api(f"repos/{repo}/releases?per_page=100")
-        # Do not use /releases/latest: GitHub excludes prereleases there.
-        releases = sorted((r for r in releases if not r["draft"] and r.get("published_at")),
+        pages = json.loads(subprocess.check_output(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"]))
+        releases = sorted((r for page in pages for r in page
+                           if not r["draft"] and r.get("published_at")),
                           key=lambda r: (r["published_at"], r["id"]), reverse=True)
         require(bool(releases), "No published releases: " + repo)
-        release = releases[0]
-        assets = [a for a in release["assets"] if re.fullmatch(pattern, a["name"], re.I)
-                  and a.get("state") == "uploaded"]
-        require(len(assets) == 1, "Latest release lacks a unique expected Android ZIP: " + repo)
-        a = assets[0]
-        digest = a.get("digest") or ""
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Missing GitHub SHA256: " + repo)
-        require(0 < a["size"] <= MAX_ZIP, "Unexpected driver ZIP size")
-        url = a["browser_download_url"]
-        require(url.startswith("https://github.com/" + repo + "/releases/download/"), "Unexpected download URL")
-        filename = key + "-" + digest[7:19] + "-" + a["name"]
-        require(re.fullmatch(r"[A-Za-z0-9_.-]+\.zip", filename), "Unsafe asset filename")
-        dest = out / filename
-        cache_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nextendo-mali-cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cached = cache_dir / digest[7:]
-        if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != digest[7:]:
-            req = urllib.request.Request(url, headers={"User-Agent": "Eden-Nextendo-CI"})
-            with urllib.request.urlopen(req, timeout=90) as response:
-                data = response.read(MAX_ZIP + 1)
-            require(len(data) == a["size"] and hashlib.sha256(data).hexdigest() == digest[7:],
-                    "Driver checksum or size mismatch: " + repo)
-            cached.write_bytes(data)
-        data = cached.read_bytes()
-        require(len(data) == a["size"], "Cached asset size mismatch")
-        dest.write_bytes(data)
-        meta = validate(dest)
-        notices = out / "licenses" / key
-        commit = fetch_notices(repo, release["tag_name"], notices)
-        record = dict(repository=repo, tag=release["tag_name"], prerelease=release["prerelease"],
-                      source_commit=commit, published_at=release["published_at"],
-                      asset=a["name"], bundled_file=filename, sha256=digest[7:],
-                      source_url=release["html_url"], driver_version=meta["driverVersion"],
-                      license_notice_dir="licenses/" + key)
-        manifest.append(record)
-        print(f"{key}: {record['tag']} prerelease={record['prerelease']} {meta['name']}")
+        for channel, is_prerelease in (("stable", False), ("prerelease", True)):
+            release = next((r for r in releases if r["prerelease"] == is_prerelease), None)
+            if release is None:
+                print(f"{key}: no published {channel}; skipping this channel")
+                continue
+            assets = [a for a in release["assets"] if re.fullmatch(pattern, a["name"], re.I)
+                      and a.get("state") == "uploaded"]
+            require(len(assets) == 1, "Latest release lacks a unique expected Android ZIP: " + repo)
+            a = assets[0]
+            digest = a.get("digest") or ""
+            require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Missing GitHub SHA256: " + repo)
+            require(0 < a["size"] <= MAX_ZIP, "Unexpected driver ZIP size")
+            url = a["browser_download_url"]
+            require(url.startswith("https://github.com/" + repo + "/releases/download/"), "Unexpected download URL")
+            filename = key + "-" + channel + "-" + digest[7:19] + "-" + a["name"]
+            require(re.fullmatch(r"[A-Za-z0-9_.-]+\.zip", filename), "Unsafe asset filename")
+            dest = out / filename
+            cache_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nextendo-mali-cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cached = cache_dir / digest[7:]
+            if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != digest[7:]:
+                req = urllib.request.Request(url, headers={"User-Agent": "Eden-Nextendo-CI"})
+                with urllib.request.urlopen(req, timeout=90) as response:
+                    data = response.read(MAX_ZIP + 1)
+                require(len(data) == a["size"] and hashlib.sha256(data).hexdigest() == digest[7:],
+                        "Driver checksum or size mismatch: " + repo)
+                cached.write_bytes(data)
+            data = cached.read_bytes()
+            require(len(data) == a["size"], "Cached asset size mismatch")
+            dest.write_bytes(data)
+            meta = validate(dest)
+            notices = out / "licenses" / key / channel
+            commit = fetch_notices(repo, release["tag_name"], notices)
+            record = dict(repository=repo, tag=release["tag_name"], prerelease=release["prerelease"],
+                          channel=channel,
+                          source_commit=commit, published_at=release["published_at"],
+                          asset=a["name"], bundled_file=filename, sha256=digest[7:],
+                          source_url=release["html_url"], driver_version=meta["driverVersion"],
+                          license_notice_dir="licenses/" + key + "/" + channel)
+            manifest.append(record)
+            print(f"{key}: {record['tag']} prerelease={record['prerelease']} {meta['name']}")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if not args.probe:
         install_seed_hook(args.source)

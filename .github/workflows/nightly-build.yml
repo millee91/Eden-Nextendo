@@ -150,7 +150,7 @@ jobs:
           key: nextendo-mali-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             nextendo-mali-v1-
-      - name: Bundle newest four Mali releases (prereleases included)
+      - name: Bundle latest stable and prerelease from each of four Mali projects
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -234,7 +234,14 @@ jobs:
           import json, sys, zipfile, hashlib
           from pathlib import Path
           manifest = json.loads((Path(__import__("os").environ["RUNNER_TEMP"]) / "mali-drivers.json").read_text())
-          assert len(manifest) == 4
+          expected_repos = {"bmdhacks/malisx2", "faux123/panvk-faux123-driver-rg556",
+                            "JimVulkan/mali-panvk", "FristOneRR/FristOneRR-Panvk-Driver"}
+          assert 4 <= len(manifest) <= 8
+          assert {item["repository"] for item in manifest} == expected_repos
+          assert len({(item["repository"], item["prerelease"]) for item in manifest}) == len(manifest)
+          assert len({item["bundled_file"] for item in manifest}) == len(manifest)
+          assert all(item["channel"] == ("prerelease" if item["prerelease"] else "stable")
+                     for item in manifest)
           with zipfile.ZipFile(sys.argv[1]) as z:
               prefix = "assets/bundled_mali_drivers/"
               for item in manifest:
@@ -688,7 +695,7 @@ jobs:
           
           SHA256 checksum included. Not a public or production release.
           EOF
-          printf '\nBundled Mali drivers (including prereleases):\n' >> release-notes.md
+          printf '\nBundled Mali drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
           jq -r '.[] | "- \(.repository) \(.tag) (prerelease: \(.prerelease))"' release-output/mali-drivers.json >> release-notes.md
           gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/mali-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
 
