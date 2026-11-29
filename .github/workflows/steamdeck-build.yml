@@ -1,4 +1,4 @@
-name: Steam Deck Linux x86-64 diagnostic AppImage
+name: Steam Deck Nextendo online build and private release
 
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 97364f730cc4d80ab3ad5becd04e91fe8f06e731
+          ref: eaaa01e82cbb4f751329fde4d6c188e46984c42f
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
@@ -291,7 +291,7 @@ jobs:
             echo "Timed out waiting for Eden desktop window"
             exit 1
           ' _ "$image"
-      - name: Save private Steam Deck diagnostic AppImage
+      - name: Save verified Steam Deck online AppImage
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-SteamDeck-x86_64
@@ -333,3 +333,49 @@ jobs:
             ${{ runner.temp }}/linux-ccache.log
           retention-days: 7
           if-no-files-found: warn
+
+  release:
+    name: Publish successful private Steam Deck prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: eaaa01e82cbb4f751329fde4d6c188e46984c42f
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Eden-Nextendo-SteamDeck-x86_64
+          path: release-input
+      - name: Verify and publish AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          mapfile -t images < <(find release-input -type f -name 'Eden-Nextendo-SteamDeck-x86_64.AppImage')
+          mapfile -t sums < <(find release-input -type f -name 'SHA256SUMS.txt')
+          test "${#images[@]}" -eq 1
+          test "${#sums[@]}" -eq 1
+          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
+          actual="$(sha256sum "${images[0]}" | awk '{print $1}')"
+          test "$expected" = "$actual"
+          mkdir -p release-output
+          cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
+          (cd release-output && sha256sum Eden-Nextendo-SteamDeck-x86_64.AppImage > SHA256SUMS.txt)
+          tag="steamdeck-online-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          cat > release-notes.md <<EOF
+          Private experimental Steam Deck x86-64 AppImage.
+          
+          - Ports the all-title game transport from the Android build.
+          - Nextendo menu offers browser sign-in and sign-out.
+          - Linux OAuth requires a registered loopback redirect: http://127.0.0.1:47823/callback.
+          - Set NEXTENDO_CLIENT_ID to a separately registered public desktop client ID if needed.
+          - Desktop session is memory-only. Server-side game support and account authorization still apply.
+          - As in the Android build, redirected game TLS encrypts traffic but does not authenticate the game server.
+          - Compilation and desktop launch smoke test passed; live Steam Deck matchmaking has not been verified.
+          - Source: $SOURCE_SHA
+          - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+          EOF
+          gh release create "$tag" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo Steam Deck Online - build ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md --prerelease --latest=false
