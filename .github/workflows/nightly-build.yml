@@ -49,7 +49,9 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
           for platform in android steamdeck arm64; do
-            if grep -Fxq "nightly-$tag-$platform" "$RUNNER_TEMP/published.txt"; then
+            release_platform="$platform"
+            if [ "$platform" = arm64 ]; then release_platform=arm64-armada; fi
+            if grep -Fxq "nightly-$tag-$release_platform" "$RUNNER_TEMP/published.txt"; then
               echo "$platform=false" >> "$GITHUB_OUTPUT"
             else
               echo "$platform=true" >> "$GITHUB_OUTPUT"
@@ -864,7 +866,7 @@ jobs:
           cat > AppDir/usr/share/applications/eden-nextendo.desktop <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=Eden-Nextendo (Experimental)
+          Name=Eden-Nextendo (ARMadaOS / ARM64)
           Exec=eden
           Icon=eden-nextendo
           Terminal=false
@@ -886,7 +888,17 @@ jobs:
           chmod +x ./*.AppImage
           export PATH="$PWD:$PATH"
           cd "$GITHUB_WORKSPACE"
+          # Armada uses Gamescope and KDE/Wayland. Ship both Qt platform backends.
+          qt_plugins="$(dirname "$(dirname "$QMAKE")")/plugins"
+          test -d "$qt_plugins/platforms"
+          wayland_plugins="$(find "$qt_plugins/platforms" -maxdepth 1 -name 'libqwayland*.so' -printf '%f\n' | sort | paste -sd ';' -)"
+          test -n "$wayland_plugins"
+          export EXTRA_PLATFORM_PLUGINS="$wayland_plugins"
           linuxdeploy-aarch64.AppImage --appdir AppDir --executable AppDir/usr/bin/eden --desktop-file AppDir/eden-nextendo.desktop --icon-file AppDir/eden-nextendo.svg --plugin qt
+          test -n "$(find AppDir -name 'libqwayland*.so' -print -quit)"
+          test -n "$(find AppDir -name 'libqxcb.so' -print -quit)"
+          # Do not shadow Fedora/Armada's Vulkan loader or Mesa driver stack.
+          find AppDir/usr/lib \( -type f -o -type l \) \( -name 'libvulkan.so*' -o -name 'libvulkan_*.so*' -o -name '*_dri.so' -o -name 'libEGL_mesa.so*' -o -name 'libGLX_mesa.so*' \) -print -delete
           # Ship the matching VA-API userspace libraries; keep GPU drivers on the host.
           for library in "$RUNNER_TEMP"/libva-prefix/lib/libva*.so.2; do
             test -f "$library"
@@ -905,21 +917,28 @@ jobs:
           export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/aarch64-linux-gnu:${LD_LIBRARY_PATH:-}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins:$HERE/usr/lib/qt6/plugins"
           if [ -z "${LIBVA_DRIVERS_PATH:-}" ]; then
-            if [ -d /usr/lib/dri ]; then
+            if [ -d /usr/lib64/dri ]; then
+              export LIBVA_DRIVERS_PATH=/usr/lib64/dri
+            elif [ -d /usr/lib/dri ]; then
               export LIBVA_DRIVERS_PATH=/usr/lib/dri
             elif [ -d /usr/lib/aarch64-linux-gnu/dri ]; then
               export LIBVA_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
             fi
           fi
           if [ -z "${QT_QPA_PLATFORM:-}" ]; then
-            if [ -n "${DISPLAY:-}" ]; then export QT_QPA_PLATFORM=xcb; fi
+            # Gamescope normally offers XWayland; native Wayland remains available.
+            if [ -n "${DISPLAY:-}" ]; then
+              export QT_QPA_PLATFORM=xcb
+            elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+              export QT_QPA_PLATFORM=wayland
+            fi
           fi
           export QT_QPA_PLATFORMTHEME=
           export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/eden-nextendo"
           export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/eden-nextendo"
           export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/eden-nextendo"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-          cd "$XDG_DATA_HOME"
+          # Preserve Steam/ES-DE working directory and relative game paths.
           exec "$HERE/usr/bin/eden" "$@"
           EOF
           chmod +x AppDir/AppRun
@@ -1141,13 +1160,14 @@ jobs:
           mkdir -p release-output
           cp "${images[0]}" release-output/Eden-Nextendo-Linux-aarch64.AppImage
           (cd release-output && sha256sum Eden-Nextendo-Linux-aarch64.AppImage > SHA256SUMS.txt)
-          tag="nightly-$NIGHTLY_TAG-arm64"
+          tag="nightly-$NIGHTLY_TAG-arm64-armada"
           cat > release-notes.md <<EOF
           Private experimental Linux AArch64 AppImage.
           
           - Native ARM64 Linux build from official Eden Nightly source, using Eden's Linux AArch64 backend (experimental NCE).
+          - ARMadaOS-oriented package: Gamescope/XWayland and Qt Wayland plugins, Fedora /usr/lib64/dri support, preserved launcher working directory.
           - Intended for ARMadaOS and other compatible ARM64 Linux distributions; physical handheld compatibility is not yet verified.
-          - Uses host Vulkan drivers; Android driver ZIPs are not compatible with native Linux.
+          - Uses host Vulkan loader and drivers (including Armada Mesa/Turnip); Android driver ZIPs are not compatible with native Linux.
           - Ports the all-title game transport from the Android build.
           - Nextendo menu offers browser sign-in and sign-out.
           - Linux OAuth requires a registered loopback redirect: http://127.0.0.1:47823/callback.
@@ -1160,4 +1180,4 @@ jobs:
           - Reviewed Nextendo port: $PORT_SHA
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           EOF
-          gh release create "$tag" release-output/Eden-Nextendo-Linux-aarch64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
+          gh release create "$tag" release-output/Eden-Nextendo-Linux-aarch64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - ARMadaOS / Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
