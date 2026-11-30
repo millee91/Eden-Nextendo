@@ -1,0 +1,32 @@
+name: ROCKNIX driver and Ports package validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/scripts/package-rocknix.py', '.github/workflows/rocknix-package-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate native driver archives and launcher syntax without executing drivers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf 'Packaging probe only\n' > "$RUNNER_TEMP/probe.AppImage"
+          python3 .github/scripts/package-rocknix.py --image "$RUNNER_TEMP/probe.AppImage" --output "$RUNNER_TEMP/rocknix-probe.tar.gz"
+          mkdir "$RUNNER_TEMP/rocknix-probe"
+          tar -xzf "$RUNNER_TEMP/rocknix-probe.tar.gz" -C "$RUNNER_TEMP/rocknix-probe"
+          for script in "$RUNNER_TEMP"/rocknix-probe/*.sh; do sh -n "$script"; done
+          cat "$RUNNER_TEMP/rocknix-probe/eden-nextendo/drivers.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocknix-driver-manifest
+          path: ${{ runner.temp }}/rocknix-probe/eden-nextendo/drivers.json
+          if-no-files-found: error
