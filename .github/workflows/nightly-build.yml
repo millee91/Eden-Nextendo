@@ -52,6 +52,7 @@ jobs:
           for platform in android steamdeck arm64 rocknix; do
             release_platform="$platform"
             if [ "$platform" = arm64 ]; then release_platform=arm64-armada; fi
+            if [ "$platform" = android ]; then release_platform=r2-android; fi
             if grep -Fxq "nightly-$tag-$release_platform" "$RUNNER_TEMP/published.txt"; then
               echo "$platform=false" >> "$GITHUB_OUTPUT"
             else
@@ -172,6 +173,21 @@ jobs:
               raise SystemExit("Airplane mode setting changed upstream; review default")
           PY
           git diff --check
+      - name: Set Android display name without changing package ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/android/app/build.gradle.kts")
+          s = p.read_text()
+          old = 'manifestPlaceholders += mapOf("appNameSuffix" to " Debug Release")'
+          new = 'manifestPlaceholders += mapOf("appNameSuffix" to "")'
+          if s.count(old) != 1:
+              raise SystemExit("Android build type changed upstream; review app label")
+          p.write_text(s.replace(old, new))
+          PY
+          git diff --check
       - name: Checkout trusted bundling script
         uses: actions/checkout@v4
         with:
@@ -262,6 +278,7 @@ jobs:
           test -n "$aapt"
           "$aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           grep -F "package: name='dev.eden.nextendo.experimental.relWithDebInfo'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "application-label:'Eden-Nextendo'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
           apksigner="$(dirname "$aapt")/apksigner"
           "$apksigner" verify --print-certs "$apk"
@@ -1580,9 +1597,11 @@ jobs:
           cp "${manifests[0]}" release-output/gpu-drivers.json
           cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
           (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
-          tag="nightly-$NIGHTLY_TAG-android"
+          tag="nightly-$NIGHTLY_TAG-r2-android"
           cat > release-notes.md <<EOF
           Private experimental Android ARM64 build.
+          
+          - Android app display name: Eden-Nextendo (existing package ID retained).
           
           - Nextendo transport enabled for all titles after account sign-in.
           - Server-side game, version and account support still applies. MHGU lobby creation was confirmed by the tester on the previous build; other titles are unverified.
