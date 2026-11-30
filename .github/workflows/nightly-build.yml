@@ -103,6 +103,37 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Add upstream project credits to About screens
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import html
+          credits = "Based on Eden and yuzu. Online integration code from DEN/DEN2; services by Nextendo Network. GPU driver projects: Mesa, MaliSX2 (ARMSX2 and bmdhacks), faux123 PanVK, JimVulkan PanVK, FristOneRR PanVK and TurnipZ (AlexSanz0902). Driver availability varies by platform. Unofficial Eden fork."
+          p = Path("src/android/app/src/main/java/org/yuzu/yuzu_emu/fragments/AboutFragment.kt")
+          s = p.read_text()
+          old = '        binding.buttonContributors.setOnClickListener {\n            openLink(\n                getString(R.string.contributors_link)\n            )\n        }'
+          new = '''        binding.buttonContributors.setOnClickListener {
+                      com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                          .setTitle("Credits & acknowledgements")
+                          .setMessage("''' + credits + '''")
+                          .setPositiveButton("Eden contributors") { _, _ ->
+                              openLink(getString(R.string.contributors_link))
+                          }
+                          .setNegativeButton(android.R.string.ok, null)
+                          .show()
+                  }'''
+          if s.count(old) != 1:
+              raise SystemExit("Android About screen changed; review attribution integration")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/aboutdialog.ui")
+          s = p.read_text()
+          old = "This software should not be used to play games you have not legally obtained."
+          if s.count(old) != 1:
+              raise SystemExit("Desktop About screen changed; review attribution integration")
+          p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
+          PY
       - name: Enforce authenticated game TLS
         shell: bash
         run: |
@@ -349,6 +380,37 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Add upstream project credits to About screens
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import html
+          credits = "Based on Eden and yuzu. Online integration code from DEN/DEN2; services by Nextendo Network. GPU driver projects: Mesa, MaliSX2 (ARMSX2 and bmdhacks), faux123 PanVK, JimVulkan PanVK, FristOneRR PanVK and TurnipZ (AlexSanz0902). Driver availability varies by platform. Unofficial Eden fork."
+          p = Path("src/android/app/src/main/java/org/yuzu/yuzu_emu/fragments/AboutFragment.kt")
+          s = p.read_text()
+          old = '        binding.buttonContributors.setOnClickListener {\n            openLink(\n                getString(R.string.contributors_link)\n            )\n        }'
+          new = '''        binding.buttonContributors.setOnClickListener {
+                      com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                          .setTitle("Credits & acknowledgements")
+                          .setMessage("''' + credits + '''")
+                          .setPositiveButton("Eden contributors") { _, _ ->
+                              openLink(getString(R.string.contributors_link))
+                          }
+                          .setNegativeButton(android.R.string.ok, null)
+                          .show()
+                  }'''
+          if s.count(old) != 1:
+              raise SystemExit("Android About screen changed; review attribution integration")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/aboutdialog.ui")
+          s = p.read_text()
+          old = "This software should not be used to play games you have not legally obtained."
+          if s.count(old) != 1:
+              raise SystemExit("Desktop About screen changed; review attribution integration")
+          p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
+          PY
       - name: Default emulated airplane mode to off
         shell: bash
         run: |
@@ -696,6 +758,37 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Add upstream project credits to About screens
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import html
+          credits = "Based on Eden and yuzu. Online integration code from DEN/DEN2; services by Nextendo Network. GPU driver projects: Mesa, MaliSX2 (ARMSX2 and bmdhacks), faux123 PanVK, JimVulkan PanVK, FristOneRR PanVK and TurnipZ (AlexSanz0902). Driver availability varies by platform. Unofficial Eden fork."
+          p = Path("src/android/app/src/main/java/org/yuzu/yuzu_emu/fragments/AboutFragment.kt")
+          s = p.read_text()
+          old = '        binding.buttonContributors.setOnClickListener {\n            openLink(\n                getString(R.string.contributors_link)\n            )\n        }'
+          new = '''        binding.buttonContributors.setOnClickListener {
+                      com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                          .setTitle("Credits & acknowledgements")
+                          .setMessage("''' + credits + '''")
+                          .setPositiveButton("Eden contributors") { _, _ ->
+                              openLink(getString(R.string.contributors_link))
+                          }
+                          .setNegativeButton(android.R.string.ok, null)
+                          .show()
+                  }'''
+          if s.count(old) != 1:
+              raise SystemExit("Android About screen changed; review attribution integration")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/aboutdialog.ui")
+          s = p.read_text()
+          old = "This software should not be used to play games you have not legally obtained."
+          if s.count(old) != 1:
+              raise SystemExit("Desktop About screen changed; review attribution integration")
+          p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
+          PY
       - name: Default emulated airplane mode to off
         shell: bash
         run: |
@@ -1069,6 +1162,37 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Add upstream project credits to About screens
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import html
+          credits = "Based on Eden and yuzu. Online integration code from DEN/DEN2; services by Nextendo Network. GPU driver projects: Mesa, MaliSX2 (ARMSX2 and bmdhacks), faux123 PanVK, JimVulkan PanVK, FristOneRR PanVK and TurnipZ (AlexSanz0902). Driver availability varies by platform. Unofficial Eden fork."
+          p = Path("src/android/app/src/main/java/org/yuzu/yuzu_emu/fragments/AboutFragment.kt")
+          s = p.read_text()
+          old = '        binding.buttonContributors.setOnClickListener {\n            openLink(\n                getString(R.string.contributors_link)\n            )\n        }'
+          new = '''        binding.buttonContributors.setOnClickListener {
+                      com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                          .setTitle("Credits & acknowledgements")
+                          .setMessage("''' + credits + '''")
+                          .setPositiveButton("Eden contributors") { _, _ ->
+                              openLink(getString(R.string.contributors_link))
+                          }
+                          .setNegativeButton(android.R.string.ok, null)
+                          .show()
+                  }'''
+          if s.count(old) != 1:
+              raise SystemExit("Android About screen changed; review attribution integration")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/aboutdialog.ui")
+          s = p.read_text()
+          old = "This software should not be used to play games you have not legally obtained."
+          if s.count(old) != 1:
+              raise SystemExit("Desktop About screen changed; review attribution integration")
+          p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
+          PY
       - name: Default emulated airplane mode to off
         shell: bash
         run: |
@@ -1466,12 +1590,18 @@ jobs:
           - Official Eden Nightly: $NIGHTLY_TAG
           - Upstream source: $SOURCE_SHA
           - Reviewed Nextendo port: $PORT_SHA
+          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
+          - Eden: https://git.eden-emu.dev/eden-emu/eden
+          - DEN/DEN2: https://github.com/Dmr77680/Den2
+          - Nextendo: https://nextendo.network/
+          - Mesa: https://mesa3d.org/
+          - Unofficial Eden fork; no affiliation or endorsement implied.
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           
           SHA256 checksum included. Not a public or production release.
           EOF
           printf '\nBundled Mali and Adreno drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
-          jq -r '.[] | "- \(.repository) \(.tag) (prerelease: \(.prerelease))"' release-output/gpu-drivers.json >> release-notes.md
+          jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
           gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/gpu-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
 
   release_steamdeck:
@@ -1520,6 +1650,12 @@ jobs:
           - Official Eden Nightly: $NIGHTLY_TAG
           - Upstream source: $SOURCE_SHA
           - Reviewed Nextendo port: $PORT_SHA
+          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
+          - Eden: https://git.eden-emu.dev/eden-emu/eden
+          - DEN/DEN2: https://github.com/Dmr77680/Den2
+          - Nextendo: https://nextendo.network/
+          - Mesa: https://mesa3d.org/
+          - Unofficial Eden fork; no affiliation or endorsement implied.
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           EOF
           gh release create "$tag" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Steam Deck" --notes-file release-notes.md --prerelease --latest=false
@@ -1574,6 +1710,12 @@ jobs:
           - Official Eden Nightly: $NIGHTLY_TAG
           - Upstream source: $SOURCE_SHA
           - Reviewed Nextendo port: $PORT_SHA
+          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
+          - Eden: https://git.eden-emu.dev/eden-emu/eden
+          - DEN/DEN2: https://github.com/Dmr77680/Den2
+          - Nextendo: https://nextendo.network/
+          - Mesa: https://mesa3d.org/
+          - Unofficial Eden fork; no affiliation or endorsement implied.
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           EOF
           gh release create "$tag" release-output/Eden-Nextendo-Linux-aarch64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - ARMadaOS / Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
@@ -1630,6 +1772,15 @@ jobs:
           - Official Eden Nightly: $NIGHTLY_TAG
           - Upstream source: $SOURCE_SHA
           - Reviewed Nextendo port: $PORT_SHA
+          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
+          - Eden: https://git.eden-emu.dev/eden-emu/eden
+          - DEN/DEN2: https://github.com/Dmr77680/Den2
+          - Nextendo: https://nextendo.network/
+          - Mesa: https://mesa3d.org/
+          - Unofficial Eden fork; no affiliation or endorsement implied.
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           EOF
-          gh release create "$tag" release-output/Eden-Nextendo-ROCKNIX-aarch64.tar.gz release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - ROCKNIX / Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
+          tar -xOzf release-output/Eden-Nextendo-ROCKNIX-aarch64.tar.gz eden-nextendo/drivers.json > release-output/rocknix-drivers.json
+          printf '\nNative MaliSX2 drivers by ARMSX2 and bmdhacks (https://github.com/bmdhacks/malisx2):\n' >> release-notes.md
+          jq -r '.[] | "- [MaliSX2 — \(.tag)](https://github.com/bmdhacks/malisx2/releases/tag/\(.tag | @uri)) (\(.channel); source commit: \(.source_commit))"' release-output/rocknix-drivers.json >> release-notes.md
+          gh release create "$tag" release-output/Eden-Nextendo-ROCKNIX-aarch64.tar.gz release-output/SHA256SUMS.txt release-output/rocknix-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - ROCKNIX / Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
