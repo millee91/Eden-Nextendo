@@ -5,7 +5,7 @@ on:
     - cron: '37 * * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/nightly-build.yml']
+    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py']
 permissions:
   contents: read
 concurrency:
@@ -143,14 +143,14 @@ jobs:
           ref: ${{ github.sha }}
           path: nextendo-ci-config
           persist-credentials: false
-      - name: Restore cached Mali driver archives
+      - name: Restore cached Android GPU driver archives
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/nextendo-mali-cache
           key: nextendo-mali-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             nextendo-mali-v1-
-      - name: Bundle latest stable and prerelease from each of four Mali projects
+      - name: Bundle latest stable and prerelease from Mali and Adreno projects
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,8 +159,8 @@ jobs:
           python3 nextendo-ci-config/.github/scripts/bundle-mali.py --source .
           rm -rf nextendo-ci-config
           git diff --check
-          cp src/android/app/src/main/assets/bundled_mali_drivers/manifest.json "$RUNNER_TEMP/mali-drivers.json"
-          cat "$RUNNER_TEMP/mali-drivers.json" >> "$GITHUB_STEP_SUMMARY"
+          cp src/android/app/src/main/assets/bundled_mali_drivers/manifest.json "$RUNNER_TEMP/gpu-drivers.json"
+          cat "$RUNNER_TEMP/gpu-drivers.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -233,13 +233,16 @@ jobs:
           python3 - "$apk" <<'PY'
           import json, sys, zipfile, hashlib
           from pathlib import Path
-          manifest = json.loads((Path(__import__("os").environ["RUNNER_TEMP"]) / "mali-drivers.json").read_text())
+          manifest = json.loads((Path(__import__("os").environ["RUNNER_TEMP"]) / "gpu-drivers.json").read_text())
           expected_repos = {"bmdhacks/malisx2", "faux123/panvk-faux123-driver-rg556",
-                            "JimVulkan/mali-panvk", "FristOneRR/FristOneRR-Panvk-Driver"}
-          assert 4 <= len(manifest) <= 8
+                            "JimVulkan/mali-panvk", "FristOneRR/FristOneRR-Panvk-Driver",
+                            "AlexSanz0902/turnip-sd865-z"}
+          assert 5 <= len(manifest) <= 10
           assert {item["repository"] for item in manifest} == expected_repos
           assert len({(item["repository"], item["prerelease"]) for item in manifest}) == len(manifest)
           assert len({item["bundled_file"] for item in manifest}) == len(manifest)
+          assert all(item["gpu_family"] == ("adreno" if item["repository"] == "AlexSanz0902/turnip-sd865-z" else "mali")
+                     for item in manifest)
           assert all(item["channel"] == ("prerelease" if item["prerelease"] else "stable")
                      for item in manifest)
           with zipfile.ZipFile(sys.argv[1]) as z:
@@ -257,7 +260,7 @@ jobs:
           path: |
             artifacts/app-mainline-relWithDebInfo.apk
             ${{ runner.temp }}/apk-sha256.txt
-            ${{ runner.temp }}/mali-drivers.json
+            ${{ runner.temp }}/gpu-drivers.json
           if-no-files-found: error
           retention-days: 7
       - name: Report C++ compiler cache statistics
@@ -675,10 +678,10 @@ jobs:
           expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
           actual="$(sha256sum "${apks[0]}" | awk '{print $1}')"
           test "$expected" = "$actual"
-          mapfile -t manifests < <(find release-input -type f -name mali-drivers.json)
+          mapfile -t manifests < <(find release-input -type f -name gpu-drivers.json)
           test "${#manifests[@]}" -eq 1
           mkdir -p release-output
-          cp "${manifests[0]}" release-output/mali-drivers.json
+          cp "${manifests[0]}" release-output/gpu-drivers.json
           cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
           (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
           tag="nightly-$NIGHTLY_TAG-android"
@@ -695,9 +698,9 @@ jobs:
           
           SHA256 checksum included. Not a public or production release.
           EOF
-          printf '\nBundled Mali drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
-          jq -r '.[] | "- \(.repository) \(.tag) (prerelease: \(.prerelease))"' release-output/mali-drivers.json >> release-notes.md
-          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/mali-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
+          printf '\nBundled Mali and Adreno drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
+          jq -r '.[] | "- \(.repository) \(.tag) (prerelease: \(.prerelease))"' release-output/gpu-drivers.json >> release-notes.md
+          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/gpu-drivers.json --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
 
   release_steamdeck:
     name: Publish successful private Steam Deck prerelease

@@ -1,4 +1,4 @@
-name: Mali driver bundle validation
+name: Android GPU driver bundle validation
 on:
   workflow_dispatch:
   push:
@@ -20,6 +20,6 @@ jobs:
         run: python3 .github/scripts/bundle-mali.py --source "$RUNNER_TEMP/mali-probe" --probe
       - uses: actions/upload-artifact@v4
         with:
-          name: mali-driver-manifest
+          name: gpu-driver-manifest
           path: ${{ runner.temp }}/mali-probe/src/android/app/src/main/assets/bundled_mali_drivers/manifest.json
           if-no-files-found: error

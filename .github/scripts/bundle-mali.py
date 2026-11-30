@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle the latest stable and latest prerelease ARM64 Mali driver per repository.
+"""Bundle the latest stable and latest prerelease ARM64 Android GPU driver per repository.
 Run only in trusted CI; never execute downloaded driver code on the runner.
 """
 import argparse
@@ -20,6 +20,7 @@ REPOS = {
     "faux123": ("faux123/panvk-faux123-driver-rg556", r"panvk_faux123_.*\.adpkg\.zip"),
     "jimvulkan": ("JimVulkan/mali-panvk", r"mali-panvk-.*\.zip"),
     "fristone": ("FristOneRR/FristOneRR-Panvk-Driver", r"(?:PanVK-FristOneRR-.*|Panvk-Mali-G57-beta_[0-9]+\.[0-9]+\.[0-9]+)\.zip"),
+    "turnipz": ("AlexSanz0902/turnip-sd865-z", r"(?:TurnipZ-.*|Turnip-Z-.*|Turnip-SD865-.*)\.zip"),
 }
 MAX_ZIP = 100 * 1024 * 1024
 MAX_UNPACKED = 250 * 1024 * 1024
@@ -95,18 +96,22 @@ def install_seed_hook(root):
     require(s.count(marker) == 1, "Upstream changed GPU driver list; review port")
     hook = r'''    // Bundled archives are optional choices, not automatically selected drivers.
     @Synchronized
-    private fun seedBundledMaliDrivers() {
+    private fun seedBundledGpuDrivers() {
         val context = YuzuApplication.appContext
         val gpu = runCatching { NativeLibrary.getGpuModel() }.getOrNull().orEmpty()
-        if (!gpu.contains("Mali", ignoreCase = true) &&
-            !gpu.contains("Immortalis", ignoreCase = true) &&
-            !File("/dev/mali0").exists()) return
+        val isMali = gpu.contains("Mali", ignoreCase = true) ||
+            gpu.contains("Immortalis", ignoreCase = true) ||
+            File("/dev/mali0").exists()
+        val isAdreno = !isMali && gpu.contains("Adreno", ignoreCase = true)
+        if (!isMali && !isAdreno) return
         val prefs = context.getSharedPreferences("bundled_mali_drivers", 0)
         try {
             val storage = File(driverStoragePath)
             if (!storage.exists() && !storage.mkdirs()) return
             for (name in context.assets.list("bundled_mali_drivers").orEmpty()) {
                 if (!name.matches(Regex("[A-Za-z0-9_.-]+\\.zip"))) continue
+                val isTurnip = name.startsWith("turnipz-")
+                if ((isTurnip && !isAdreno) || (!isTurnip && !isMali)) continue
                 if (prefs.getBoolean(name, false)) continue
                 val dest = File(storage, name)
                 if (dest.exists()) {
@@ -130,12 +135,12 @@ def install_seed_hook(root):
                 }
             }
         } catch (e: Exception) {
-            android.util.Log.w("BundledMaliDrivers", "Unable to seed optional drivers", e)
+            android.util.Log.w("BundledGpuDrivers", "Unable to seed optional drivers", e)
         }
     }
 
 '''
-    s = s.replace(marker, hook + marker + "\n        seedBundledMaliDrivers()", 1)
+    s = s.replace(marker, hook + marker + "\n        seedBundledGpuDrivers()", 1)
     # Prefer the required package manifest, not an unrelated JSON included in an archive.
     anchor = "            ZipFile(driver).use { zf ->\n"
     require(s.count(anchor) == 1, "Upstream metadata reader changed")
@@ -199,7 +204,7 @@ def main():
             notices = out / "licenses" / key / channel
             commit = fetch_notices(repo, release["tag_name"], notices)
             record = dict(repository=repo, tag=release["tag_name"], prerelease=release["prerelease"],
-                          channel=channel,
+                          channel=channel, gpu_family="adreno" if key == "turnipz" else "mali",
                           source_commit=commit, published_at=release["published_at"],
                           asset=a["name"], bundled_file=filename, sha256=digest[7:],
                           source_url=release["html_url"], driver_version=meta["driverVersion"],
