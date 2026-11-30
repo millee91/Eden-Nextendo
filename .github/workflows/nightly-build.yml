@@ -20,6 +20,7 @@ jobs:
       sha: ${{ steps.select.outputs.sha }}
       android: ${{ steps.select.outputs.android }}
       steamdeck: ${{ steps.select.outputs.steamdeck }}
+      arm64: ${{ steps.select.outputs.arm64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,7 +48,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
-          for platform in android steamdeck; do
+          for platform in android steamdeck arm64; do
             if grep -Fxq "nightly-$tag-$platform" "$RUNNER_TEMP/published.txt"; then
               echo "$platform=false" >> "$GITHUB_OUTPUT"
             else
@@ -649,6 +650,362 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  build_arm64:
+    needs: discover
+    if: ${{ needs.discover.outputs.arm64 == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache-linux
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+      - name: Apply reviewed platform port to official Nightly source
+        shell: bash
+        env:
+          NIGHTLY_SHA: ${{ needs.discover.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base=1cd2ecd562c5679c3220129259b64d3f38b862cf
+          port="$(git rev-parse HEAD)"
+          git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
+          git fetch --no-tags upstream master
+          git merge-base --is-ancestor "$base" "$port"
+          git merge-base --is-ancestor "$base" "$NIGHTLY_SHA"
+          git merge-base --is-ancestor "$NIGHTLY_SHA" upstream/master
+          git diff --binary "$base" "$port" > "$RUNNER_TEMP/nextendo-port.patch"
+          git checkout --detach "$NIGHTLY_SHA"
+          git apply --3way --index "$RUNNER_TEMP/nextendo-port.patch"
+          expected="$(git rev-parse "$port:.patch/httplib/0001-mingw.patch")"
+          actual="$(git rev-parse ":.patch/httplib/0001-mingw.patch")"
+          test "$expected" = "$actual"
+          git diff --cached --check -- . ':!.patch/httplib/0001-mingw.patch'
+          git -c user.name='Nextendo CI' -c user.email='actions@users.noreply.github.com' commit -m "Nextendo port $port on Eden $NIGHTLY_SHA"
+          git submodule sync --recursive
+          git submodule update --init --recursive
+          git rev-parse HEAD
+      - name: Default emulated airplane mode to off
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/settings.h")
+          s = p.read_text()
+          old = 'SwitchableSetting<bool> airplane_mode{linkage, true, "airplane_mode", Category::Network};'
+          new = 'SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode setting changed upstream; review default")
+          PY
+          git diff --check
+      - name: Apply portable Linux logging fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/core/file_sys/xts_archive.cpp")
+          s = p.read_text()
+          old = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_id);'
+          new = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, Common::HexToString(nca_id, false));'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NAX source changed; review portable logging fix")
+          p.write_text(s.replace(old, new))
+
+          p = Path("src/core/hle/service/nifm/nifm.cpp")
+          s = p.read_text()
+          old = 'LOG_INFO(Service_NIFM, "ssid={} lenght={}", wifi.ssid, wifi.ssid_length);'
+          new = 'LOG_INFO(Service_NIFM, "ssid={} length={}", std::string_view(wifi.ssid.data(), wifi.ssid_length), wifi.ssid_length);'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NIFM source changed; review SSID logging fix")
+          s = s.replace(old, new)
+          old = 'static_cast<u8>(std::min<size_t>(std::strlen(net_state.ssid), net_name.size()));'
+          new = 'static_cast<u8>(std::min<size_t>(std::strlen(net_state.ssid), wifi.ssid.size()));'
+          if s.count(old) != 1:
+              raise SystemExit("Pinned NIFM source changed; review SSID length bound")
+          s = s.replace(old, new)
+          if '#include <string_view>' not in s:
+              s = s.replace('#include <optional>\n', '#include <optional>\n#include <string_view>\n')
+          p.write_text(s)
+          PY
+          git diff --check
+          git diff -- src/core/file_sys/xts_archive.cpp src/core/hle/service/nifm/nifm.cpp
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
+          python3 -m venv "$RUNNER_TEMP/eden-tools"
+          "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
+          echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
+          echo "CC=clang-19" >> "$GITHUB_ENV"
+          echo "CXX=clang++-19" >> "$GITHUB_ENV"
+          clang++-19 --version
+      - name: Discover and validate software Vulkan driver before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg -L mesa-vulkan-drivers > "$RUNNER_TEMP/mesa-vulkan-files.txt"
+          icd=$(awk '/\/(lvp|lavapipe)_icd[^/]*\.json$/ && !found {print; found=1}' "$RUNNER_TEMP/mesa-vulkan-files.txt")
+          if [ -z "$icd" ] || [ ! -s "$icd" ]; then
+            cat "$RUNNER_TEMP/mesa-vulkan-files.txt"
+            echo "::error::Mesa software Vulkan ICD manifest not found"
+            exit 1
+          fi
+          echo "Software Vulkan ICD: $icd"
+          cat "$icd"
+          echo "EDEN_SMOKE_VULKAN_ICD=$icd" >> "$GITHUB_ENV"
+      - name: Restore Qt SDK
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: eden-linux-qt-6.8.3-arm64-v1
+      - name: Install Qt 6.8.3
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: aqt install-qt linux_arm64 desktop 6.8.3 linux_gcc_arm64 -O "$RUNNER_TEMP/Qt" -m qtcharts
+      - name: Set Qt environment
+        run: |
+          qmake="$(find "$RUNNER_TEMP/Qt/6.8.3" -path "*/bin/qmake" -type f -print -quit)"
+          test -n "$qmake"
+          qt="$(dirname "$(dirname "$qmake")")"
+          test -x "$qt/bin/qmake"
+          echo "$qt/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$qt" >> "$GITHUB_ENV"
+          echo "QMAKE=$qt/bin/qmake" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$qt/lib" >> "$GITHUB_ENV"
+      - name: Check Qt XCB runtime dependencies before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          qmake="$(find "$RUNNER_TEMP/Qt/6.8.3" -path "*/bin/qmake" -type f -print -quit)"
+          test -n "$qmake"
+          qt="$(dirname "$(dirname "$qmake")")"
+          ldd "$qt/plugins/platforms/libqxcb.so" | tee "$RUNNER_TEMP/qt-xcb-deps.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/qt-xcb-deps.txt"; then
+            echo "::error::Qt XCB runtime dependency missing"
+            exit 1
+          fi
+      - name: Build pinned libva with FFmpeg-compatible symbols
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get install -y meson libx11-xcb-dev libxcb-dri3-dev
+          git clone --depth 1 --branch 2.22.0 https://github.com/intel/libva.git "$RUNNER_TEMP/libva-src"
+          test "$(git -C "$RUNNER_TEMP/libva-src" rev-parse HEAD)" = 217da1c28336d6a7e9c0c4cb8f1c303968a675f1
+          meson setup "$RUNNER_TEMP/libva-build" "$RUNNER_TEMP/libva-src" --prefix="$RUNNER_TEMP/libva-prefix" --libdir=lib --buildtype=release -Dwith_x11=yes -Dwith_wayland=yes -Ddriverdir=/usr/lib/dri
+          meson compile -C "$RUNNER_TEMP/libva-build"
+          meson install -C "$RUNNER_TEMP/libva-build"
+          nm -D "$RUNNER_TEMP/libva-prefix/lib/libva.so.2" > "$RUNNER_TEMP/libva-symbols.txt"
+          grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/libva-symbols.txt"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libva-prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Restore Linux compiler cache
+        id: cc
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache-linux
+          key: eden-linux-arm64-ccache-noble-clang19-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            eden-linux-arm64-ccache-noble-clang19-v1-
+      - name: Restore Linux CPM sources
+        id: cpm
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/cpm
+          key: eden-linux-arm64-cpm-noble-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+      - name: Configure native Linux AArch64 (NCE enabled by upstream)
+        id: configure
+        shell: bash
+        run: |
+          set -o pipefail
+          ccache --zero-stats
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib" \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_CXX_FLAGS="-march=armv8-a" \
+            -DCMAKE_C_FLAGS="-march=armv8-a" \
+            -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
+            -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
+            -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
+            -DYUZU_USE_BUNDLED_FFMPEG=ON -DYUZU_USE_EXTERNAL_FFMPEG=OFF \
+            -DYUZU_USE_BUNDLED_SIRIT=OFF -DYUZU_DISABLE_LLVM=ON \
+            -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DYUZU_CMD=OFF \
+            -DYUZU_ROOM_STANDALONE=OFF -DYUZU_INSTALL_UDEV_RULES=OFF \
+            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS \
+            2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
+      - name: Compile Qt desktop emulator
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+      - name: Stage and package AppImage
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p artifacts AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps "$RUNNER_TEMP/deploy"
+          readelf -h build/bin/eden | grep -E 'Machine:.*AArch64'
+          install -m 755 build/bin/eden AppDir/usr/bin/eden
+          cp dist/dev.eden_emu.eden.svg AppDir/usr/share/icons/hicolor/scalable/apps/eden-nextendo.svg
+          cp dist/dev.eden_emu.eden.svg AppDir/eden-nextendo.svg
+          cat > AppDir/usr/share/applications/eden-nextendo.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Eden-Nextendo (Experimental)
+          Exec=eden
+          Icon=eden-nextendo
+          Terminal=false
+          Categories=Game;Emulator;
+          EOF
+          cp AppDir/usr/share/applications/eden-nextendo.desktop AppDir/eden-nextendo.desktop
+          for item in LICENSE COPYING LICENSES; do
+            if [ -e "$item" ]; then cp -r "$item" AppDir/; fi
+          done
+          cd "$RUNNER_TEMP/deploy"
+          curl -fL --retry 3 -o linuxdeploy-aarch64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-aarch64.AppImage
+          curl -fL --retry 3 -o linuxdeploy-plugin-qt-aarch64.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-aarch64.AppImage
+          curl -fL --retry 3 -o appimagetool-aarch64.AppImage https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage
+          sha256sum -c <<'EOF'
+          620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff  linuxdeploy-aarch64.AppImage
+          d5b5a9020065cefda8c7af7c9500f686b23640eac50c88201a81752c6ee2e49c  linuxdeploy-plugin-qt-aarch64.AppImage
+          f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158  appimagetool-aarch64.AppImage
+          EOF
+          chmod +x ./*.AppImage
+          export PATH="$PWD:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          linuxdeploy-aarch64.AppImage --appdir AppDir --executable AppDir/usr/bin/eden --desktop-file AppDir/eden-nextendo.desktop --icon-file AppDir/eden-nextendo.svg --plugin qt
+          # Ship the matching VA-API userspace libraries; keep GPU drivers on the host.
+          for library in "$RUNNER_TEMP"/libva-prefix/lib/libva*.so.2; do
+            test -f "$library"
+            cp -L --remove-destination "$library" "AppDir/usr/lib/$(basename "$library")"
+          done
+          mkdir -p AppDir/usr/share/licenses/libva
+          cp "$RUNNER_TEMP/libva-src/COPYING" AppDir/usr/share/licenses/libva/
+          nm -D AppDir/usr/lib/libva.so.2 > "$RUNNER_TEMP/bundled-libva-symbols.txt"
+          grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/bundled-libva-symbols.txt"
+          # The isolated launcher uses the host GPU driver and a separate portable user folder.
+          rm -f AppDir/AppRun
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          set -eu
+          HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/aarch64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          export QT_PLUGIN_PATH="$HERE/usr/plugins:$HERE/usr/lib/qt6/plugins"
+          if [ -z "${LIBVA_DRIVERS_PATH:-}" ]; then
+            if [ -d /usr/lib/dri ]; then
+              export LIBVA_DRIVERS_PATH=/usr/lib/dri
+            elif [ -d /usr/lib/aarch64-linux-gnu/dri ]; then
+              export LIBVA_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
+            fi
+          fi
+          if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+            if [ -n "${DISPLAY:-}" ]; then export QT_QPA_PLATFORM=xcb; fi
+          fi
+          export QT_QPA_PLATFORMTHEME=
+          export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/eden-nextendo"
+          export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/eden-nextendo"
+          export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/eden-nextendo"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          cd "$XDG_DATA_HOME"
+          exec "$HERE/usr/bin/eden" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          ARCH=aarch64 appimagetool-aarch64.AppImage AppDir artifacts/Eden-Nextendo-Linux-aarch64.AppImage
+          sha256sum artifacts/*.AppImage > artifacts/SHA256SUMS.txt
+      - name: Verify AppImage and launch Qt desktop in virtual X11
+        shell: bash
+        run: |
+          set -euxo pipefail
+          image="$GITHUB_WORKSPACE/artifacts/Eden-Nextendo-Linux-aarch64.AppImage"
+          test -s "$image"
+          file "$image"
+          readelf -h "$image" | grep -E 'Machine:.*AArch64'
+          chmod +x "$image"
+          icd="$EDEN_SMOKE_VULKAN_ICD"
+          test -s "$icd"
+          export VK_DRIVER_FILES="$icd"
+          export VK_ICD_FILENAMES="$icd"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/smoke-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/smoke-data"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/smoke-cache"
+          env -u LD_LIBRARY_PATH QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" bash -euo pipefail -c '
+            setsid "$1" > "$RUNNER_TEMP/linux-version.log" 2>&1 &
+            pid=$!
+            trap "kill -- -$pid 2>/dev/null || true; wait $pid 2>/dev/null || true; cat \"$RUNNER_TEMP/linux-version.log\"" EXIT
+            for i in $(seq 1 60); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "AppImage exited before showing the main window"
+                exit 1
+              fi
+              if window=$(xdotool search --onlyvisible --name "[Ee][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
+                xdotool getwindowname "$window"
+                sleep 3
+                kill -0 "$pid"
+                echo "Eden desktop window opened successfully"
+                exit 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for Eden desktop window"
+            exit 1
+          ' _ "$image"
+      - name: Save verified Linux ARM64 online AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eden-Nextendo-Linux-aarch64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve packaged AppImage if launch test fails (unverified)
+        if: failure() && hashFiles('artifacts/Eden-Nextendo-Linux-aarch64.AppImage') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Eden-Nextendo-Linux-aarch64-unverified-diagnostic
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Report compiler cache
+        if: always()
+        run: ccache --show-stats | tee "$RUNNER_TEMP/linux-ccache.log"
+      - name: Save Linux compiler cache after build
+        if: always() && !cancelled() && steps.cc.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache-linux
+          key: ${{ steps.cc.outputs.cache-primary-key }}
+      - name: Save Linux CPM sources after configuration
+        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/cpm
+          key: ${{ steps.cpm.outputs.cache-primary-key }}
+      - name: Save Linux build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-diagnostic-logs
+          path: |
+            ${{ runner.temp }}/linux-configure.log
+            ${{ runner.temp }}/linux-build.log
+            ${{ runner.temp }}/linux-version.log
+            ${{ runner.temp }}/linux-ccache.log
+          retention-days: 7
+          if-no-files-found: warn
+
   release_android:
     name: Publish successful private Android prerelease
     needs: [discover, compile]
@@ -751,3 +1108,56 @@ jobs:
           - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
           EOF
           gh release create "$tag" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Steam Deck" --notes-file release-notes.md --prerelease --latest=false
+
+  release_arm64:
+    name: Publish successful private Linux ARM64 prerelease
+    needs: [discover, build_arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ needs.discover.outputs.sha }}
+      NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
+      PORT_SHA: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Eden-Nextendo-Linux-aarch64
+          path: release-input
+      - name: Verify and publish AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          mapfile -t images < <(find release-input -type f -name 'Eden-Nextendo-Linux-aarch64.AppImage')
+          mapfile -t sums < <(find release-input -type f -name 'SHA256SUMS.txt')
+          test "${#images[@]}" -eq 1
+          test "${#sums[@]}" -eq 1
+          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
+          actual="$(sha256sum "${images[0]}" | awk '{print $1}')"
+          test "$expected" = "$actual"
+          mkdir -p release-output
+          cp "${images[0]}" release-output/Eden-Nextendo-Linux-aarch64.AppImage
+          (cd release-output && sha256sum Eden-Nextendo-Linux-aarch64.AppImage > SHA256SUMS.txt)
+          tag="nightly-$NIGHTLY_TAG-arm64"
+          cat > release-notes.md <<EOF
+          Private experimental Linux AArch64 AppImage.
+          
+          - Native ARM64 Linux build from official Eden Nightly source, using Eden's Linux AArch64 backend (experimental NCE).
+          - Intended for ARMadaOS and other compatible ARM64 Linux distributions; physical handheld compatibility is not yet verified.
+          - Uses host Vulkan drivers; Android driver ZIPs are not compatible with native Linux.
+          - Ports the all-title game transport from the Android build.
+          - Nextendo menu offers browser sign-in and sign-out.
+          - Linux OAuth requires a registered loopback redirect: http://127.0.0.1:47823/callback.
+          - Set NEXTENDO_CLIENT_ID to a separately registered public desktop client ID if needed.
+          - Desktop session is memory-only. Server-side game support and account authorization still apply.
+          - As in the latest authenticated Android build, redirected game TLS requires certificate and hostname verification.
+          - Compilation and desktop launch smoke test passed; live Linux ARM64 matchmaking has not been verified.
+          - Official Eden Nightly: $NIGHTLY_TAG
+          - Upstream source: $SOURCE_SHA
+          - Reviewed Nextendo port: $PORT_SHA
+          - Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+          EOF
+          gh release create "$tag" release-output/Eden-Nextendo-Linux-aarch64.AppImage release-output/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Eden Nextendo $NIGHTLY_TAG - Linux ARM64" --notes-file release-notes.md --prerelease --latest=false
