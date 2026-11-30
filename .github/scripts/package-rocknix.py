@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a self-contained ROCKNIX Ports archive; never execute downloaded drivers in CI."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+import urllib.parse
 
 REPO = "bmdhacks/malisx2"
 LIMIT = 100 * 1024 * 1024
@@ -82,7 +84,6 @@ def main():
             require(elf[:6] == b"\x7fELF\x02\x01" and int.from_bytes(elf[18:20], "little") == 183, "Driver is not Linux AArch64 ELF")
             launchers[0].chmod(0o755)
             # Retain the release's license independently of the archive's notices.
-            import base64, urllib.parse
             tag = urllib.parse.quote(selected["tag_name"], safe="")
             commit = api(f"repos/{REPO}/commits/{tag}")["sha"]
             license_data = base64.b64decode(api(f"repos/{REPO}/contents/LICENSE?ref={commit}")["content"])
@@ -115,7 +116,7 @@ def make_launcher(root, name, driver):
         'export XDG_DATA_HOME=/storage/.local/share',
         'export XDG_CONFIG_HOME=/storage/.config',
         'export XDG_CACHE_HOME=/storage/.cache',
-        'export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"',
+        'if [ -z "${QT_QPA_PLATFORM:-}" ]; then if [ -n "${DISPLAY:-}" ]; then export QT_QPA_PLATFORM=xcb; elif [ -n "${WAYLAND_DISPLAY:-}" ]; then export QT_QPA_PLATFORM=wayland; fi; fi',
         'mkdir -p /storage/.local/share /storage/.config /storage/.cache',
         'chmod +x "$APP/Eden-Nextendo.AppImage"',
     ]
