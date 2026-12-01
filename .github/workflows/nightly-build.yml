@@ -30,14 +30,12 @@ jobs:
         id: select
         shell: bash
         env:
-          GH_TOKEN: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && secrets.RELEASE_READ_TOKEN || github.token }}
-          GH_REPO: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && 'millee91/NexDen-Releases' || github.repository }}
+          GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
+          GH_REPO: millee91/NexDen-Releases
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          if [ "$GH_REPO" != "$GITHUB_REPOSITORY" ]; then
-            test "$GH_REPO" = "millee91/NexDen-Releases"
-          fi
+          test "$GH_REPO" = "millee91/NexDen-Releases"
           curl -fsSL --retry 3 --max-time 60 'https://git.eden-emu.dev/api/v1/repos/eden-ci/nightly/releases?limit=20' > "$RUNNER_TEMP/nightlies.json"
           tag="$(jq -er '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+[.][0-9a-f]{10}$"))) ] | sort_by(.published_at) | last | .tag_name' "$RUNNER_TEMP/nightlies.json")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9a-f]{10}$ ]]
@@ -744,9 +742,9 @@ jobs:
     needs: [discover, compile]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     env:
-      GH_REPO: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && 'millee91/NexDen-Releases' || github.repository }}
+      GH_REPO: millee91/NexDen-Releases
       SOURCE_SHA: ${{ needs.discover.outputs.sha }}
       NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
       PORT_SHA: 9eb8db12434985d16a75a249bd318bd7b26935a3
@@ -758,7 +756,7 @@ jobs:
       - name: Verify and publish APK
         shell: bash
         env:
-          GH_TOKEN: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && secrets.RELEASE_WRITE_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
@@ -799,8 +797,7 @@ jobs:
           EOF
           printf '\nBundled Mali and Adreno drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
           jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
-          release_target="$GITHUB_SHA"
-          if [ "$GH_REPO" != "$GITHUB_REPOSITORY" ]; then release_target=main; fi
+          release_target=main
           gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/gpu-drivers.json --target "$release_target" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
 
   release_steamdeck:
@@ -808,9 +805,9 @@ jobs:
     needs: [discover, build]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     env:
-      GH_REPO: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && 'millee91/NexDen-Releases' || github.repository }}
+      GH_REPO: millee91/NexDen-Releases
       SOURCE_SHA: ${{ needs.discover.outputs.sha }}
       NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
       PORT_SHA: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
@@ -822,7 +819,7 @@ jobs:
       - name: Verify and publish AppImage
         shell: bash
         env:
-          GH_TOKEN: ${{ vars.NEXDEN_RELEASES_ENABLED == 'true' && secrets.RELEASE_WRITE_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
@@ -858,7 +855,6 @@ jobs:
           - Unofficial Eden fork; no affiliation or endorsement implied.
           - Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
-          release_target="$GITHUB_SHA"
-          if [ "$GH_REPO" != "$GITHUB_REPOSITORY" ]; then release_target=main; fi
+          release_target=main
           gh release create "$tag" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage release-output/SHA256SUMS.txt --target "$release_target" --title "Eden Nextendo $NIGHTLY_TAG - Steam Deck" --notes-file release-notes.md --prerelease --latest=false
 
