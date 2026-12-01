@@ -5,7 +5,7 @@ on:
     - cron: '37 * * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py']
+    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py', '.github/scripts/install-nexden-updater.py', '.github/scripts/NexDenUpdater.kt', '.github/scripts/nexden_updater.h']
 permissions:
   contents: read
 concurrency:
@@ -21,6 +21,7 @@ jobs:
       android: ${{ steps.select.outputs.android }}
       steamdeck: ${{ steps.select.outputs.steamdeck }}
       publish: ${{ steps.select.outputs.publish }}
+      channel: ${{ steps.select.outputs.channel }}
       android_legacy: ${{ steps.select.outputs.android_legacy }}
       steamdeck_legacy: ${{ steps.select.outputs.steamdeck_legacy }}
     steps:
@@ -35,6 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
           GH_REPO: millee91/NexDen-Releases
+          NEXDEN_SIGNING_READY: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 != '' && secrets.NEXDEN_ANDROID_KEYSTORE_PASS != '' && secrets.NEXDEN_ANDROID_KEY_ALIAS != '' }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
@@ -51,12 +53,22 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
-          combined="nightly-$tag-r2"
+          channel=r2
+          if [ "$NEXDEN_SIGNING_READY" = true ]; then
+            channel=r3
+          else
+            echo "::warning::NexDen in-app update channel requires dedicated Android signing secrets; retaining r2 builds."
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          combined="nightly-$tag-$channel"
           if grep -Fxq "$combined" "$RUNNER_TEMP/published.txt"; then
             gh release view "$combined" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/combined-assets.txt"
             for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage gpu-drivers.json SHA256SUMS.txt; do
               grep -Fxq "$asset" "$RUNNER_TEMP/combined-assets.txt"
             done
+            if [ "$channel" = r3 ]; then
+              grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
+            fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "android=false" >> "$GITHUB_OUTPUT"
             echo "steamdeck=false" >> "$GITHUB_OUTPUT"
@@ -65,7 +77,7 @@ jobs:
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
             for platform in android steamdeck; do
-              if grep -Fxq "nightly-$tag-r2-$platform" "$RUNNER_TEMP/published.txt"; then
+              if [ "$channel" = r2 ] && grep -Fxq "nightly-$tag-r2-$platform" "$RUNNER_TEMP/published.txt"; then
                 echo "$platform=false" >> "$GITHUB_OUTPUT"
                 echo "${platform}_legacy=true" >> "$GITHUB_OUTPUT"
               else
@@ -209,6 +221,15 @@ jobs:
           ref: ${{ github.sha }}
           path: nextendo-ci-config
           persist-credentials: false
+      - name: Install Android private updater
+        if: ${{ needs.discover.outputs.channel == 'r3' }}
+        shell: bash
+        env:
+          NEXDEN_READ_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$(printf %s "$NEXDEN_READ_TOKEN" | base64 -w0)"
+          python3 nextendo-ci-config/.github/scripts/install-nexden-updater.py android
       - name: Restore cached Android GPU driver archives
         uses: actions/cache@v4
         with:
@@ -283,6 +304,24 @@ jobs:
         run: |
           set -o pipefail
           sh -e .ci/android/build.sh -t standard -b RelWithDebInfo -DENABLE_UPDATE_CHECKER=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Sign updater APK with dedicated NexDen signing key
+        if: ${{ needs.discover.outputs.channel == 'r3' }}
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.NEXDEN_ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks="$RUNNER_TEMP/nexden-signing.p12"
+          trap 'rm -f "$ks"' EXIT
+          printf %s "$KEYSTORE_B64" | base64 -d > "$ks"
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          apk=artifacts/app-mainline-relWithDebInfo.apk
+          "$signer" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS --out "$RUNNER_TEMP/nexden-signed.apk" "$apk"
+          "$signer" verify --print-certs "$RUNNER_TEMP/nexden-signed.apk"
+          mv "$RUNNER_TEMP/nexden-signed.apk" "$apk"
       - name: Verify registered experimental APK
         shell: bash
         run: |
@@ -491,6 +530,23 @@ jobs:
           PY
           git diff --check
           git diff -- src/core/file_sys/xts_archive.cpp src/core/hle/service/nifm/nifm.cpp
+      - name: Checkout trusted desktop updater integration
+        if: ${{ needs.discover.outputs.channel == 'r3' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: nextendo-ci-config
+          persist-credentials: false
+      - name: Install Steam Deck private updater
+        if: ${{ needs.discover.outputs.channel == 'r3' }}
+        shell: bash
+        env:
+          NEXDEN_READ_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$(printf %s "$NEXDEN_READ_TOKEN" | base64 -w0)"
+          python3 nextendo-ci-config/.github/scripts/install-nexden-updater.py desktop
+          rm -rf nextendo-ci-config
       - name: Install Linux build dependencies
         shell: bash
         run: |
@@ -764,6 +820,7 @@ jobs:
       GH_REPO: millee91/NexDen-Releases
       SOURCE_SHA: ${{ needs.discover.outputs.sha }}
       NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
+      RELEASE_CHANNEL: ${{ needs.discover.outputs.channel }}
       ANDROID_LEGACY: ${{ needs.discover.outputs.android_legacy }}
       STEAMDECK_LEGACY: ${{ needs.discover.outputs.steamdeck_legacy }}
     steps:
@@ -818,6 +875,20 @@ jobs:
           cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
           cp "${manifests[0]}" release-output/gpu-drivers.json
           (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage > SHA256SUMS.txt)
+          if [ "$RELEASE_CHANNEL" = r3 ]; then
+            python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path("release-output")
+          hashes = {}
+          for line in (root / "SHA256SUMS.txt").read_text().splitlines():
+              digest, name = line.split()
+              hashes[name] = digest
+          manifest = {"tag": "nightly-" + os.environ["NIGHTLY_TAG"] + "-r3",
+                      "build": int(os.environ["GITHUB_RUN_NUMBER"]), "sha256": hashes}
+          (root / "update.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          fi
           cat > release-notes.md <<EOF
           Private experimental NexDen Nightly (Eden fork). Choose your platform in Assets:
 
@@ -841,6 +912,9 @@ jobs:
           - Mesa: https://mesa3d.org/
           Unofficial Eden fork; no affiliation or endorsement implied.
           EOF
+          if [ "$RELEASE_CHANNEL" = r3 ]; then
+            printf '\nPrivate in-app updater enabled on both platforms. Android uses a dedicated signing key: migration from an r2 development-signed APK requires exporting app data and installing the r3 APK once.\n' >> release-notes.md
+          fi
           printf '\nBundled Android GPU drivers:\n' >> release-notes.md
           jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
       - name: Publish complete release from draft
@@ -850,7 +924,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          tag="nightly-$NIGHTLY_TAG-r2"
+          tag="nightly-$NIGHTLY_TAG-$RELEASE_CHANNEL"
           if gh release view "$tag" --json isDraft --jq .isDraft > "$RUNNER_TEMP/draft-status"; then
             test "$(cat "$RUNNER_TEMP/draft-status")" = true
           else
