@@ -252,7 +252,13 @@ jobs:
           exec "$HERE/usr/bin/eden" "$@"
           EOF
           chmod +x AppDir/AppRun
-          ARCH=x86_64 appimagetool-x86_64.AppImage AppDir artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage
+          # Fetch a verified runtime explicitly instead of relying on appimagetool's
+          # one-shot download, which can fail with expired GitHub asset URLs (HTTP 618).
+          runtime="$RUNNER_TEMP/deploy/runtime-x86_64"
+          curl -fL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 120 \
+            -o "$runtime" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64?nextendo=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s  %s\n' '617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46' "$runtime" | sha256sum -c -
+          ARCH=x86_64 appimagetool-x86_64.AppImage --runtime-file "$runtime" AppDir artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage
           sha256sum artifacts/*.AppImage > artifacts/SHA256SUMS.txt
       - name: Verify AppImage and launch Qt desktop in virtual X11
         shell: bash
