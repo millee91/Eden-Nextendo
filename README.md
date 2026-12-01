@@ -28,8 +28,6 @@ All credit for original implementations belongs to their respective developers. 
 
 - Android ARM64: stable and prerelease Mali and Adreno driver bundles, when available.
 - Steam Deck: Linux x86-64 AppImage.
-- ARMadaOS: Linux AArch64 AppImage using system graphics drivers.
-- ROCKNIX: Linux AArch64 Ports package with optional native MaliSX2 drivers, when available.
 
 Builds track the official Eden Nightly; no separate stable channel is maintained. Physical-device compatibility and online support vary and are not universally verified.
 
