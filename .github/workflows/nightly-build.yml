@@ -50,6 +50,7 @@ jobs:
           for platform in android steamdeck; do
             release_platform="$platform"
             if [ "$platform" = android ]; then release_platform=r2-android; fi
+            if [ "$platform" = steamdeck ]; then release_platform=r2-steamdeck; fi
             if grep -Fxq "nightly-$tag-$release_platform" "$RUNNER_TEMP/published.txt"; then
               echo "$platform=false" >> "$GITHUB_OUTPUT"
             else
@@ -572,7 +573,7 @@ jobs:
             -DYUZU_USE_BUNDLED_SIRIT=OFF -DYUZU_DISABLE_LLVM=ON \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DYUZU_CMD=OFF \
             -DYUZU_ROOM_STANDALONE=OFF -DYUZU_INSTALL_UDEV_RULES=OFF \
-            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_GewTLPlpQNYS \
+            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
             2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
       - name: Compile Qt desktop emulator
         shell: bash
@@ -822,14 +823,14 @@ jobs:
           mkdir -p release-output
           cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
           (cd release-output && sha256sum Eden-Nextendo-SteamDeck-x86_64.AppImage > SHA256SUMS.txt)
-          tag="nightly-$NIGHTLY_TAG-steamdeck"
+          tag="nightly-$NIGHTLY_TAG-r2-steamdeck"
           cat > release-notes.md <<EOF
           Private experimental Steam Deck x86-64 AppImage.
           
           - Ports the all-title game transport from the Android build.
           - Nextendo menu offers browser sign-in and sign-out.
           - Linux OAuth requires a registered loopback redirect: http://127.0.0.1:47823/callback.
-          - Set NEXTENDO_CLIENT_ID to a separately registered public desktop client ID if needed.
+          - Uses a dedicated public desktop OAuth client; Android retains its separate mobile client.
           - Desktop session is memory-only. Server-side game support and account authorization still apply.
           - As in the latest authenticated Android build, redirected game TLS requires certificate and hostname verification.
           - Compilation and desktop launch smoke test passed; live Steam Deck matchmaking has not been verified.
