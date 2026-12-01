@@ -12,3 +12,5 @@ Discovery checks release tags in NexDen-Releases and publication targets the mir
 The first iteration enables release distribution only. In-app updating requires additional signed client builds; Android's inherited development signing key is not suitable for a trusted update channel. Android must use a dedicated signing key, and Steam Deck must verify update integrity before atomically replacing its own executable. Neither is enabled merely by routing releases to the mirror.
 
 Because a shared read token can be extracted, treat all release assets as accessible to anyone receiving a copy of the app. No source history, credentials, signing keys, firmware or game keys belong in the distribution repository. Preserve attribution and satisfy corresponding-source requirements for recipients under applicable licenses.
+
+Each Nightly is published as one release with Android and Steam Deck assets and a common SHA256SUMS.txt. Both packages must be available before publishing. The workflow reuses verified existing platform-specific r2 releases for migration rather than rebuilding them. Old releases are retained until the combined release is verified.

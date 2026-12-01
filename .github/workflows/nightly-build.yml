@@ -20,6 +20,9 @@ jobs:
       sha: ${{ steps.select.outputs.sha }}
       android: ${{ steps.select.outputs.android }}
       steamdeck: ${{ steps.select.outputs.steamdeck }}
+      publish: ${{ steps.select.outputs.publish }}
+      android_legacy: ${{ steps.select.outputs.android_legacy }}
+      steamdeck_legacy: ${{ steps.select.outputs.steamdeck_legacy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,16 +51,29 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
-          for platform in android steamdeck; do
-            release_platform="$platform"
-            if [ "$platform" = android ]; then release_platform=r2-android; fi
-            if [ "$platform" = steamdeck ]; then release_platform=r2-steamdeck; fi
-            if grep -Fxq "nightly-$tag-$release_platform" "$RUNNER_TEMP/published.txt"; then
-              echo "$platform=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "$platform=true" >> "$GITHUB_OUTPUT"
-            fi
-          done
+          combined="nightly-$tag-r2"
+          if grep -Fxq "$combined" "$RUNNER_TEMP/published.txt"; then
+            gh release view "$combined" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/combined-assets.txt"
+            for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage gpu-drivers.json SHA256SUMS.txt; do
+              grep -Fxq "$asset" "$RUNNER_TEMP/combined-assets.txt"
+            done
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "android=false" >> "$GITHUB_OUTPUT"
+            echo "steamdeck=false" >> "$GITHUB_OUTPUT"
+            echo "android_legacy=false" >> "$GITHUB_OUTPUT"
+            echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            for platform in android steamdeck; do
+              if grep -Fxq "nightly-$tag-r2-$platform" "$RUNNER_TEMP/published.txt"; then
+                echo "$platform=false" >> "$GITHUB_OUTPUT"
+                echo "${platform}_legacy=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "$platform=true" >> "$GITHUB_OUTPUT"
+                echo "${platform}_legacy=false" >> "$GITHUB_OUTPUT"
+              fi
+            done
+          fi
           echo "Official Nightly $tag ($sha)" >> "$GITHUB_STEP_SUMMARY"
   compile:
     needs: discover
@@ -737,9 +753,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  release_android:
-    name: Publish successful private Android prerelease
-    needs: [discover, compile]
+  release_combined:
+    name: Publish one private Nightly with both platforms
+    needs: [discover, compile, build]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.publish == 'true' && (needs.compile.result == 'success' || needs.discover.outputs.android_legacy == 'true') && (needs.build.result == 'success' || needs.discover.outputs.steamdeck_legacy == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -747,114 +764,97 @@ jobs:
       GH_REPO: millee91/NexDen-Releases
       SOURCE_SHA: ${{ needs.discover.outputs.sha }}
       NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
-      PORT_SHA: 9eb8db12434985d16a75a249bd318bd7b26935a3
+      ANDROID_LEGACY: ${{ needs.discover.outputs.android_legacy }}
+      STEAMDECK_LEGACY: ${{ needs.discover.outputs.steamdeck_legacy }}
     steps:
       - uses: actions/download-artifact@v4
+        if: ${{ needs.compile.result == 'success' }}
         with:
           name: Eden-Nextendo-All-Titles-Online-arm64
-          path: release-input
-      - name: Verify and publish APK
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          mapfile -t apks < <(find release-input -type f -name 'app-mainline-relWithDebInfo.apk')
-          mapfile -t sums < <(find release-input -type f -name 'apk-sha256.txt')
-          test "${#apks[@]}" -eq 1
-          test "${#sums[@]}" -eq 1
-          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
-          actual="$(sha256sum "${apks[0]}" | awk '{print $1}')"
-          test "$expected" = "$actual"
-          mapfile -t manifests < <(find release-input -type f -name gpu-drivers.json)
-          test "${#manifests[@]}" -eq 1
-          mkdir -p release-output
-          cp "${manifests[0]}" release-output/gpu-drivers.json
-          cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
-          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk > SHA256SUMS.txt)
-          tag="nightly-$NIGHTLY_TAG-r2-android"
-          cat > release-notes.md <<EOF
-          Private experimental Android ARM64 build.
-          
-          - Android app display name: Eden-Nextendo (existing package ID retained).
-          
-          - Nextendo transport enabled for all titles after account sign-in.
-          - Server-side game, version and account support still applies. MHGU lobby creation was confirmed by the tester on the previous build; other titles are unverified.
-          - Redirected game TLS requires certificate and hostname verification. Online compatibility is unverified.
-          - Official Eden Nightly: $NIGHTLY_TAG
-          - Upstream source: $SOURCE_SHA
-          - Reviewed Nextendo port: $PORT_SHA
-          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
-          - Eden: https://git.eden-emu.dev/eden-emu/eden
-          - DEN/DEN2: https://github.com/Dmr77680/Den2
-          - Nextendo: https://nextendo.network/
-          - Mesa: https://mesa3d.org/
-          - Unofficial Eden fork; no affiliation or endorsement implied.
-          - Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          
-          SHA256 checksum included. Not a public or production release.
-          EOF
-          printf '\nBundled Mali and Adreno drivers (latest stable and latest prerelease per project, when available):\n' >> release-notes.md
-          jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
-          release_target=main
-          gh release create "$tag" release-output/Eden-Nextendo-Android-arm64.apk release-output/SHA256SUMS.txt release-output/gpu-drivers.json --target "$release_target" --title "Eden Nextendo $NIGHTLY_TAG - Android ARM64" --notes-file release-notes.md --prerelease --latest=false
-
-  release_steamdeck:
-    name: Publish successful private Steam Deck prerelease
-    needs: [discover, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      GH_REPO: millee91/NexDen-Releases
-      SOURCE_SHA: ${{ needs.discover.outputs.sha }}
-      NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
-      PORT_SHA: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
-    steps:
+          path: release-input/android
       - uses: actions/download-artifact@v4
+        if: ${{ needs.build.result == 'success' }}
         with:
           name: Eden-Nextendo-SteamDeck-x86_64
-          path: release-input
-      - name: Verify and publish AppImage
+          path: release-input/steamdeck
+      - name: Reuse existing platform releases without rebuilding
+        if: ${{ needs.discover.outputs.android_legacy == 'true' || needs.discover.outputs.steamdeck_legacy == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          if [ "$ANDROID_LEGACY" = true ]; then
+            mkdir -p release-input/android
+            gh release download "nightly-$NIGHTLY_TAG-r2-android" --dir release-input/android --pattern 'Eden-Nextendo-Android-arm64.apk' --pattern 'SHA256SUMS.txt' --pattern 'gpu-drivers.json'
+            (cd release-input/android && sha256sum -c SHA256SUMS.txt)
+            mv release-input/android/Eden-Nextendo-Android-arm64.apk release-input/android/app-mainline-relWithDebInfo.apk
+            mv release-input/android/SHA256SUMS.txt release-input/android/apk-sha256.txt
+          fi
+          if [ "$STEAMDECK_LEGACY" = true ]; then
+            mkdir -p release-input/steamdeck
+            gh release download "nightly-$NIGHTLY_TAG-r2-steamdeck" --dir release-input/steamdeck --pattern 'Eden-Nextendo-SteamDeck-x86_64.AppImage' --pattern 'SHA256SUMS.txt'
+            (cd release-input/steamdeck && sha256sum -c SHA256SUMS.txt)
+          fi
+      - name: Verify and assemble both platforms
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find release-input/android -type f -name 'app-mainline-relWithDebInfo.apk')
+          mapfile -t apk_sums < <(find release-input/android -type f -name 'apk-sha256.txt')
+          mapfile -t manifests < <(find release-input/android -type f -name gpu-drivers.json)
+          mapfile -t images < <(find release-input/steamdeck -type f -name 'Eden-Nextendo-SteamDeck-x86_64.AppImage')
+          mapfile -t image_sums < <(find release-input/steamdeck -type f -name SHA256SUMS.txt)
+          test "${#apks[@]}" -eq 1
+          test "${#apk_sums[@]}" -eq 1
+          test "${#manifests[@]}" -eq 1
+          test "${#images[@]}" -eq 1
+          test "${#image_sums[@]}" -eq 1
+          test "$(sha256sum "${apks[0]}" | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "${apk_sums[0]}")"
+          test "$(sha256sum "${images[0]}" | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "${image_sums[0]}")"
+          mkdir -p release-output
+          cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
+          cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
+          cp "${manifests[0]}" release-output/gpu-drivers.json
+          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage > SHA256SUMS.txt)
+          cat > release-notes.md <<EOF
+          Private experimental NexDen Nightly (Eden fork). Choose your platform in Assets:
+
+          - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
+          - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
+          - SHA256SUMS.txt: checksums for both installers.
+          - gpu-drivers.json: Android GPU driver versions and source information.
+
+          Nextendo account sign-in is required for online features. Server-side game, version and account support applies. Redirected game TLS requires certificate and hostname verification. Physical-device compatibility and live matchmaking are not universally verified.
+
+          Official Eden Nightly: $NIGHTLY_TAG
+          Upstream source: $SOURCE_SHA
+          Android port: 9eb8db12434985d16a75a249bd318bd7b26935a3
+          Steam Deck port: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
+          Build/assembly: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
+          - Eden: https://git.eden-emu.dev/eden-emu/eden
+          - DEN/DEN2: https://github.com/Dmr77680/Den2
+          - Nextendo: https://nextendo.network/
+          - Mesa: https://mesa3d.org/
+          Unofficial Eden fork; no affiliation or endorsement implied.
+          EOF
+          printf '\nBundled Android GPU drivers:\n' >> release-notes.md
+          jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
+      - name: Publish complete release from draft
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          mapfile -t images < <(find release-input -type f -name 'Eden-Nextendo-SteamDeck-x86_64.AppImage')
-          mapfile -t sums < <(find release-input -type f -name 'SHA256SUMS.txt')
-          test "${#images[@]}" -eq 1
-          test "${#sums[@]}" -eq 1
-          expected="$(awk 'NR==1 {print $1}' "${sums[0]}")"
-          actual="$(sha256sum "${images[0]}" | awk '{print $1}')"
-          test "$expected" = "$actual"
-          mkdir -p release-output
-          cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
-          (cd release-output && sha256sum Eden-Nextendo-SteamDeck-x86_64.AppImage > SHA256SUMS.txt)
-          tag="nightly-$NIGHTLY_TAG-r2-steamdeck"
-          cat > release-notes.md <<EOF
-          Private experimental Steam Deck x86-64 AppImage.
-          
-          - Ports the all-title game transport from the Android build.
-          - Nextendo menu offers browser sign-in and sign-out.
-          - Linux OAuth requires a registered loopback redirect: http://127.0.0.1:47823/callback.
-          - Uses a dedicated public desktop OAuth client; Android retains its separate mobile client.
-          - Desktop session is memory-only. Server-side game support and account authorization still apply.
-          - As in the latest authenticated Android build, redirected game TLS requires certificate and hostname verification.
-          - Compilation and desktop launch smoke test passed; live Steam Deck matchmaking has not been verified.
-          - Official Eden Nightly: $NIGHTLY_TAG
-          - Upstream source: $SOURCE_SHA
-          - Reviewed Nextendo port: $PORT_SHA
-          - Credits: Eden (emulator core), yuzu (original foundation), DEN/DEN2 (ported online integration), Nextendo Network (online services), Mesa (graphics infrastructure).
-          - Eden: https://git.eden-emu.dev/eden-emu/eden
-          - DEN/DEN2: https://github.com/Dmr77680/Den2
-          - Nextendo: https://nextendo.network/
-          - Mesa: https://mesa3d.org/
-          - Unofficial Eden fork; no affiliation or endorsement implied.
-          - Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          EOF
-          release_target=main
-          gh release create "$tag" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage release-output/SHA256SUMS.txt --target "$release_target" --title "Eden Nextendo $NIGHTLY_TAG - Steam Deck" --notes-file release-notes.md --prerelease --latest=false
-
+          tag="nightly-$NIGHTLY_TAG-r2"
+          if gh release view "$tag" --json isDraft --jq .isDraft > "$RUNNER_TEMP/draft-status"; then
+            test "$(cat "$RUNNER_TEMP/draft-status")" = true
+          else
+            gh release create "$tag" --target main --title "NexDen $NIGHTLY_TAG" --notes-file release-notes.md --draft --prerelease --latest=false
+          fi
+          gh release upload "$tag" release-output/* --clobber
+          gh release edit "$tag" --notes-file release-notes.md --draft=false --prerelease --latest=false
