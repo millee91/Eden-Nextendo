@@ -1,0 +1,27 @@
+name: One-time retired platform release cleanup
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/retire-linux-targets-once.yml']
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Remove only the two retired platform releases and tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = "millee91/Eden-Nextendo"
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          for pair in '463239729:nightly-v1795995219.ef22d01ad2-rocknix' '463239734:nightly-v1795995219.ef22d01ad2-arm64-armada'; do
+            id="${pair%%:*}"
+            tag="${pair#*:}"
+            test "$(gh api "repos/$GH_REPO/releases/$id" --jq .tag_name)" = "$tag"
+            gh release delete "$tag" --yes --cleanup-tag --repo "$GH_REPO"
+          done
