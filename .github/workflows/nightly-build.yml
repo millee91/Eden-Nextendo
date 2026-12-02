@@ -10,7 +10,8 @@ permissions:
   contents: read
 concurrency:
   group: eden-nightly-build
-  cancel-in-progress: false
+  # New code supersedes old builds; scheduled checks must not interrupt them.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   discover:
     runs-on: ubuntu-latest
