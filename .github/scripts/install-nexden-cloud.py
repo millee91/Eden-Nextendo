@@ -38,6 +38,7 @@ edit("src/web_service/nextendo_api.h", [
 if PLATFORM == "android":
     native = "src/android/app/src/main/jni/native.cpp"
     edit(native, [
+        ('#include "common/android/android_common.h"', '#include <format>\n#include "common/android/android_common.h"'),
         ('jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject jobj,',
          '''jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_nexdenCloudSave(JNIEnv* env, jobject jobj,
                                                                   jstring jprogramId, jstring jdir,
@@ -48,7 +49,7 @@ if PLATFORM == "android":
         return Common::Android::ToJString(env, "Invalid title");
     const auto dir = Common::Android::GetJString(env, jdir);
     const auto result = WebService::NextendoApi::CloudSaveDirectory(
-        fmt::format("{:016X}", id), std::filesystem::path{dir}, restore == JNI_TRUE,
+        std::format("{:016X}", id), std::filesystem::path{dir}, restore == JNI_TRUE,
         [] { return !EmulationSession::GetInstance().IsRunning(); });
     return Common::Android::ToJString(env, result);
 #else
