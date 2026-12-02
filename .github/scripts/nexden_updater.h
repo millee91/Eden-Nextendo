@@ -91,15 +91,15 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
 }
 
 inline QJsonObject asset(const QJsonObject& release, const QString& name) {
-    const auto assets = release.value("assets").toArray();
+    const auto assets = release.value(QStringLiteral("assets")).toArray();
     for (const auto& value : assets) {
         auto a = value.toObject();
-        if (a.value("name").toString() == name && a.value("state").toString() == QStringLiteral("uploaded")) return a;
+        if (a.value(QStringLiteral("name")).toString() == name && a.value(QStringLiteral("state")).toString() == QStringLiteral("uploaded")) return a;
     }
     throw std::runtime_error("Missing update asset");
 }
 inline QUrl assetUrl(const QJsonObject& a) {
-    const auto id = a.value("id").toInteger();
+    const auto id = a.value(QStringLiteral("id")).toInteger();
     require(id > 0, "Invalid asset ID");
     return QUrl(api + QStringLiteral("/releases/assets/") + QString::number(id));
 }
@@ -120,16 +120,16 @@ inline void check(QWidget* parent) {
         const QRegularExpression tagPattern(QStringLiteral("^nightly-v[0-9]+\\.[0-9a-f]{10}-r3$"));
         for (const auto& item : releases) {
             auto r = item.toObject();
-            if (!r.value("draft").toBool() && tagPattern.match(r.value("tag_name").toString()).hasMatch() &&
-                r.value("published_at").toString() > latest.value("published_at").toString()) latest = r;
+            if (!r.value(QStringLiteral("draft")).toBool() && tagPattern.match(r.value(QStringLiteral("tag_name")).toString()).hasMatch() &&
+                r.value(QStringLiteral("published_at")).toString() > latest.value(QStringLiteral("published_at")).toString()) latest = r;
         }
         QJsonObject manifest;
         if (!latest.isEmpty()) {
             manifest = QJsonDocument::fromJson(get(manager, assetUrl(asset(latest, QStringLiteral("update.json"))), true, nullptr, nullptr, &checking)).object();
-            require(manifest.value("tag") == latest.value("tag_name") && manifest.value("build").toInteger() > 0, "Invalid update metadata");
+            require(manifest.value(QStringLiteral("tag")) == latest.value(QStringLiteral("tag_name")) && manifest.value(QStringLiteral("build")).toInteger() > 0, "Invalid update metadata");
         }
         checking.hide();
-        if (latest.isEmpty() || manifest.value("build").toInteger() <= build) {
+        if (latest.isEmpty() || manifest.value(QStringLiteral("build")).toInteger() <= build) {
             QMessageBox::information(parent, QStringLiteral("NexDen updates"), QStringLiteral("No newer NexDen Nightly is available."));
         } else {
             const QString path = QFileInfo(qEnvironmentVariable("APPIMAGE")).canonicalFilePath();
@@ -137,13 +137,13 @@ inline void check(QWidget* parent) {
                     QFileInfo(path).suffix().compare(QStringLiteral("AppImage"), Qt::CaseInsensitive) == 0,
                     "Run NexDen from a writable AppImage to install updates.");
             const auto target = asset(latest, assetName);
-            const auto size = target.value("size").toInteger();
+            const auto size = target.value(QStringLiteral("size")).toInteger();
             const auto expectedHash = manifest.value("sha256").toObject().value(assetName).toString().toLatin1();
             require(size > 0 && size < 8000000000LL &&
                     QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(QString::fromLatin1(expectedHash)).hasMatch(),
                     "Invalid download metadata");
             if (QMessageBox::question(parent, QStringLiteral("NexDen update available"),
-                    latest.value("tag_name").toString() + QStringLiteral("\nReplace the current AppImage? Close and reopen NexDen after installation.")) == QMessageBox::Yes) {
+                    latest.value(QStringLiteral("tag_name")).toString() + QStringLiteral("\nReplace the current AppImage? Close and reopen NexDen after installation.")) == QMessageBox::Yes) {
                 QSaveFile output(path);
                 output.setDirectWriteFallback(false);
                 require(output.open(QIODevice::WriteOnly), "Cannot create update file");
