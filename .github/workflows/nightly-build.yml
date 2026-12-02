@@ -30,6 +30,24 @@ jobs:
           ref: 9eb8db12434985d16a75a249bd318bd7b26935a3
           fetch-depth: 0
           persist-credentials: false
+      - name: Validate dedicated signing key before expensive builds
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.NEXDEN_ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::warning::Dedicated signing secrets incomplete; r3 is unavailable."
+            exit 0
+          fi
+          umask 077
+          ks="$(mktemp)"
+          trap 'rm -f "$ks"' EXIT
+          printf %s "$KEYSTORE_B64" | base64 -d > "$ks"
+          keytool -list -v -storetype PKCS12 -keystore "$ks" -storepass:env KEYSTORE_PASS -alias "$KEY_ALIAS" -J-Duser.language=en -J-Duser.country=US | grep -q '^Entry type: PrivateKeyEntry'
+          echo "Dedicated NexDen signing key validated."
       - name: Resolve latest published Nightly and skip existing releases
         id: select
         shell: bash
