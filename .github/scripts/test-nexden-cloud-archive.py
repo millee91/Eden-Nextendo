@@ -42,6 +42,9 @@ int main(int argc, char** argv) {
     require(!CloudPath("/absolute"));
     require(!CloudPath("a\\b"));
     require(!CloudPath("a//b"));
+    require(!CloudPath("a/./b"));
+    require(!CloudPath("a/"));
+    require(!CloudPath("C:/absolute"));
     auto bytes = CloudPack(src, title);
     CloudUnpack(bytes, dest, title);
     require(fs::is_directory(dest / "empty"));
