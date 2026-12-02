@@ -38,7 +38,6 @@ edit("src/web_service/nextendo_api.h", [
 if PLATFORM == "android":
     native = "src/android/app/src/main/jni/native.cpp"
     edit(native, [
-        ('#include "common/android/android_common.h"', '#include <format>\n#include "common/android/android_common.h"'),
         ('jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject jobj,',
          '''jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_nexdenCloudSave(JNIEnv* env, jobject jobj,
                                                                   jstring jprogramId, jstring jdir,
