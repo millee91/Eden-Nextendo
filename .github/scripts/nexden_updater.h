@@ -138,7 +138,7 @@ inline void check(QWidget* parent) {
                     "Run NexDen from a writable AppImage to install updates.");
             const auto target = asset(latest, assetName);
             const auto size = target.value(QStringLiteral("size")).toInteger();
-            const auto expectedHash = manifest.value("sha256").toObject().value(assetName).toString().toLatin1();
+            const auto expectedHash = manifest.value(QStringLiteral("sha256")).toObject().value(assetName).toString().toLatin1();
             require(size > 0 && size < 8000000000LL &&
                     QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(QString::fromLatin1(expectedHash)).hasMatch(),
                     "Invalid download metadata");
