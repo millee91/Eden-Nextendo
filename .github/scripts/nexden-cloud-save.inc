@@ -3,6 +3,7 @@ namespace {
 constexpr std::size_t CloudLimit = 64ULL * 1024 * 1024;
 constexpr std::string_view CloudMagic = "NEXDEN-SAVE-1\n";
 namespace fs = std::filesystem;
+std::mutex cloud_save_mutex;
 struct CloudReply {
     int status = 0;
     std::string body;
@@ -146,7 +147,7 @@ void CloudUnpack(std::string_view in, const fs::path& stage, const std::string& 
 }
 
 CloudReply CloudRequest(const std::string& title, const std::string* data,
-                        const std::string& revision, u64 generation, bool renew) {
+                        const std::string& revision, u64 generation, bool renew, bool versions = false) {
     auto request = [&]() -> CloudReply {
         if (Common::NextendoAccount::GetGeneration() != generation)
             return {};
@@ -169,7 +170,7 @@ CloudReply CloudRequest(const std::string& title, const std::string* data,
                 headers.emplace("If-Match", revision);
             headers.emplace("X-Save-SHA256", Common::HexToString(Sha256(*data), false));
         }
-        const auto path = "/v1/saves/" + title;
+        const auto path = "/v1/saves/" + title + (versions ? "/versions" : "");
         auto result = data ? client.Put(path, headers, *data, "application/octet-stream")
                            : client.Get(path, headers);
         if (!result || Common::NextendoAccount::GetGeneration() != generation)
@@ -223,7 +224,6 @@ std::string CloudError(int status) {
 
 std::string CloudSaveDirectory(const std::string& title, const fs::path& input_dir, bool restore,
                                const std::function<bool()>& game_stopped) {
-    static std::mutex cloud_save_mutex;
     std::unique_lock lock{cloud_save_mutex, std::try_to_lock};
     if (!lock.owns_lock())
         return "Another cloud operation is running.";
@@ -309,5 +309,229 @@ std::string CloudSaveDirectory(const std::string& title, const fs::path& input_d
         return "Cloud save restored.";
     } catch (const std::exception&) {
         return "Cloud save operation failed (invalid archive, unsafe path or filesystem error).";
+    }
+}
+
+// Automatic cloud sessions pin the exact revision selected before boot. No blind rebase on exit.
+namespace {
+struct CloudAutoState {
+    std::string title;
+    fs::path dir;
+    std::string baseline;
+    std::string revision; // empty means the remote did not exist
+    u64 generation;
+};
+std::optional<CloudAutoState> cloud_auto;
+
+fs::path CloudAutoPath(const fs::path& input, const std::string& title) {
+    auto dir = input.lexically_normal();
+    while (dir.filename().empty() && dir.has_parent_path() && dir != dir.parent_path())
+        dir = dir.parent_path();
+    auto base = dir.filename().string();
+    if (base == "0")
+        base = dir.parent_path().filename().string();
+    std::transform(base.begin(), base.end(), base.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    if (!dir.is_absolute() || base != title)
+        throw std::runtime_error("Unsupported save path");
+    return dir;
+}
+
+std::string CloudLocal(const fs::path& dir, const std::string& title) {
+    auto st = fs::symlink_status(dir);
+    if (!fs::exists(st))
+        return {};
+    if (!fs::is_directory(st))
+        throw std::runtime_error("Unsafe local save path");
+    bool has_file = false;
+    for (const auto& entry : fs::recursive_directory_iterator(dir)) {
+        auto es = entry.symlink_status();
+        if (!fs::is_directory(es) && !fs::is_regular_file(es))
+            throw std::runtime_error("Unsafe local save entry");
+        has_file |= fs::is_regular_file(es);
+    }
+    return has_file ? CloudPack(dir, title) : std::string{};
+}
+
+std::string CloudDigest(const std::string& archive) {
+    return archive.empty() ? std::string{} : Common::HexToString(Sha256(archive), false);
+}
+
+std::string CloudLocalDate(const fs::path& dir) {
+    auto latest = fs::file_time_type::min();
+    for (const auto& e : fs::recursive_directory_iterator(dir))
+        if (fs::is_regular_file(e.symlink_status()))
+            latest = std::max(latest, fs::last_write_time(e.path()));
+    if (latest == fs::file_time_type::min())
+        return "unknown";
+    auto wall = std::chrono::system_clock::now() +
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            latest - fs::file_time_type::clock::now());
+    auto stamp = std::chrono::system_clock::to_time_t(wall);
+    std::tm tm{};
+    if (!gmtime_r(&stamp, &tm))
+        return "unknown";
+    char out[32]{};
+    if (!std::strftime(out, sizeof(out), "%Y-%m-%d %H:%M:%S UTC", &tm))
+        return "unknown";
+    return out;
+}
+
+std::string CloudRemoteDate(const std::string& title, const CloudReply& remote, u64 generation) {
+    auto versions = CloudRequest(title, nullptr, {}, generation, false, true);
+    if (versions.status == 200) {
+        const auto json = nlohmann::json::parse(versions.body, nullptr, false);
+        if (json.is_array()) {
+            for (const auto& v : json) {
+                if (!v.is_object()) continue;
+                auto rev = v.find("revision");
+                auto date = v.find("updated_at");
+                if (rev != v.end() && date != v.end() && rev->is_string() && date->is_string() &&
+                    "\"" + rev->get<std::string>() + "\"" == remote.etag)
+                    return date->get<std::string>();
+            }
+        }
+    }
+    return "unknown";
+}
+
+void CloudInstallAuto(const fs::path& dir, const std::string& title, const std::string& original,
+                      const CloudReply& remote, u64 generation) {
+    if (!CloudVerified(remote))
+        throw std::runtime_error("Invalid remote checksum");
+    fs::create_directories(dir.parent_path());
+    std::array<u8, 16> random{};
+    if (RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
+        throw std::runtime_error("Cannot generate staging path");
+    const auto suffix = Common::HexToString(random, false);
+    const auto stage = dir.parent_path() / (".nexden-stage-" + suffix);
+    const auto backup = dir.parent_path() / (".nexden-backup-" + title + "-" + suffix);
+    if (!fs::create_directory(stage))
+        throw std::runtime_error("Cannot create staging directory");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code e; fs::remove_all(path, e); }
+    } cleanup{stage};
+    CloudUnpack(remote.body, stage, title);
+    // Compare the actual bytes again immediately before replacing the local directory.
+    if (Common::NextendoAccount::GetGeneration() != generation ||
+        CloudDigest(CloudLocal(dir, title)) != CloudDigest(original))
+        throw std::runtime_error("Local save or account changed during restore");
+    const bool had_local = fs::exists(fs::symlink_status(dir));
+    if (had_local) {
+        if (!fs::is_directory(fs::symlink_status(dir)) || fs::exists(backup))
+            throw std::runtime_error("Unsafe backup destination");
+        fs::rename(dir, backup);
+    }
+    std::error_code error;
+    fs::rename(stage, dir, error);
+    if (error) {
+        if (had_local) {
+            std::error_code rollback;
+            fs::rename(backup, dir, rollback);
+            if (rollback)
+                throw std::runtime_error("Restore failed; original save preserved at " + backup.string());
+        }
+        throw std::runtime_error("Restore failed; local save was not replaced");
+    }
+}
+} // namespace
+
+// Return "" on success, WARN: to continue offline, or CANCEL: to abort boot.
+// choose returns 1 for local, 2 for cloud, 0 to cancel.
+std::string CloudAutoBegin(const std::string& title, const std::filesystem::path& input,
+                           const std::function<int(const std::string&)>& choose) {
+    std::unique_lock lock{cloud_save_mutex, std::try_to_lock};
+    if (!lock.owns_lock())
+        return "CANCEL: Another cloud operation is running.";
+    cloud_auto.reset();
+    if (!CloudTitle(title) || !IsClientConfigured() || !Common::NextendoAccount::IsLinked())
+        return "WARN: Cloud unavailable. Playing locally.";
+    const auto generation = Common::NextendoAccount::GetGeneration();
+    bool restoring = false;
+    try {
+        auto dir = CloudAutoPath(input, title);
+        auto local = CloudLocal(dir, title);
+        auto remote = CloudRequest(title, nullptr, {}, generation, true);
+        if (remote.status != 200 && remote.status != 404)
+            return "WARN: " + CloudError(remote.status) + " Playing locally.";
+        if (remote.status == 200 && !CloudVerified(remote))
+            return "WARN: Invalid cloud checksum. Playing locally without syncing.";
+        if (Common::NextendoAccount::GetGeneration() != generation)
+            return "CANCEL: Nextendo account changed during synchronization.";
+        bool use_cloud = remote.status == 200 && local.empty();
+        bool use_local = !local.empty() && remote.status == 404;
+        if (!local.empty() && remote.status == 200 && local != remote.body) {
+            const std::string message = fmt::format(
+                "Local and cloud saves differ.\n\nLocal save: {} bytes\nLast modified: {}\n\n"
+                "Cloud save: {} bytes\nLast uploaded: {}\nRevision: {}\n\n"
+                "Choose the save to use. The other version is retained as a backup.",
+                local.size(), CloudLocalDate(dir), remote.body.size(),
+                CloudRemoteDate(title, remote, generation), remote.etag.substr(1,20));
+            const int selected = choose(message);
+            if (selected != 1 && selected != 2)
+                return "CANCEL: Launch cancelled.";
+            use_local = selected == 1;
+            use_cloud = selected == 2;
+        }
+        if (Common::NextendoAccount::GetGeneration() != generation)
+            return "CANCEL: Nextendo account changed during synchronization.";
+        if (use_cloud) {
+            restoring = true;
+            CloudInstallAuto(dir, title, local, remote, generation);
+            local = std::move(remote.body);
+            restoring = false;
+        }
+        auto revision = remote.status == 200 ? remote.etag : std::string{};
+        if (use_local) {
+            if (CloudDigest(CloudLocal(dir, title)) != CloudDigest(local))
+                return "CANCEL: Local save changed. Start the game again.";
+            auto uploaded = CloudRequest(title, &local, revision, generation, true);
+            if (uploaded.status == 412)
+                return "CANCEL: Cloud version changed. Start the game again and choose the save.";
+            if ((uploaded.status != 200 && uploaded.status != 201) ||
+                !CloudRevision(uploaded.etag) || uploaded.etag.substr(22,64) != CloudDigest(local))
+                return "WARN: Could not synchronize the local save. Playing locally; it will be checked again next launch.";
+            revision = std::move(uploaded.etag);
+        }
+        cloud_auto = CloudAutoState{std::move(title), std::move(dir), CloudDigest(local),
+                                    std::move(revision), generation};
+        return {};
+    } catch (const std::exception& e) {
+        return std::string{restoring ? "CANCEL: Cloud restore failed. " :
+                                       "WARN: Cloud sync unavailable; playing locally. "} + e.what();
+    }
+}
+
+void CloudAutoCancel() {
+    std::lock_guard lock{cloud_save_mutex};
+    cloud_auto.reset();
+}
+
+// Called only after the guest filesystem has closed. Retry at the next boot if offline/conflicted.
+std::string CloudAutoEnd() {
+    std::lock_guard lock{cloud_save_mutex};
+    if (!cloud_auto)
+        return {};
+    auto session = std::move(*cloud_auto);
+    cloud_auto.reset();
+    if (Common::NextendoAccount::GetGeneration() != session.generation)
+        return "Cloud upload skipped: Nextendo account changed. Local save retained.";
+    try {
+        auto archive = CloudLocal(session.dir, session.title);
+        const auto hash = CloudDigest(archive);
+        // Never propagate deletion and never upload unchanged data.
+        if (archive.empty() || hash == session.baseline)
+            return {};
+        auto result = CloudRequest(session.title, &archive, session.revision, session.generation, true);
+        if ((result.status == 200 || result.status == 201) && CloudRevision(result.etag) &&
+            result.etag.substr(22,64) == hash)
+            return {};
+        if (result.status == 412)
+            return "Cloud save changed on another device. Local save kept; choose a version next launch.";
+        return "Cloud upload failed. Local save kept; synchronization will be checked next launch.";
+    } catch (const std::exception&) {
+        return "Cloud upload skipped: local save could not be read safely.";
     }
 }

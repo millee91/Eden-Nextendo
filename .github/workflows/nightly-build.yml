@@ -5,7 +5,7 @@ on:
     - cron: '37 * * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py', '.github/scripts/install-nexden-updater.py', '.github/scripts/NexDenUpdater.kt', '.github/scripts/nexden_updater.h']
+    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py', '.github/scripts/install-nexden-updater.py', '.github/scripts/NexDenUpdater.kt', '.github/scripts/nexden_updater.h', '.github/scripts/install-nexden-cloud.py', '.github/scripts/nexden-cloud-save.inc', '.github/scripts/test-nexden-cloud-archive.py']
 permissions:
   contents: read
 concurrency:
@@ -31,6 +31,18 @@ jobs:
           ref: 9eb8db12434985d16a75a249bd318bd7b26935a3
           fetch-depth: 0
           persist-credentials: false
+      - name: Checkout Cloud Saves archive tests
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: cloud-ci
+          persist-credentials: false
+      - name: Validate portable save archive and unsafe-path rejection
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud-ci/.github/scripts/test-nexden-cloud-archive.py
+          rm -rf cloud-ci
       - name: Validate dedicated signing key before expensive builds
         shell: bash
         env:
@@ -89,8 +101,14 @@ jobs:
               grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "android=false" >> "$GITHUB_OUTPUT"
-            echo "steamdeck=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" != schedule ]; then
+              echo "android=true" >> "$GITHUB_OUTPUT"
+              echo "steamdeck=true" >> "$GITHUB_OUTPUT"
+              echo "Existing Nightly release retained; building updated private artifacts." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "android=false" >> "$GITHUB_OUTPUT"
+              echo "steamdeck=false" >> "$GITHUB_OUTPUT"
+            fi
             echo "android_legacy=false" >> "$GITHUB_OUTPUT"
             echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
           else
@@ -150,6 +168,19 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Checkout Cloud Saves integration
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: cloud-ci
+          persist-credentials: false
+      - name: Apply Cloud Saves (android)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud-ci/.github/scripts/install-nexden-cloud.py android
+          rm -rf cloud-ci
+          git diff --check
       - name: Add upstream project credits to About screens
         shell: bash
         run: |
@@ -470,6 +501,19 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive
           git rev-parse HEAD
+      - name: Checkout Cloud Saves integration
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: cloud-ci
+          persist-credentials: false
+      - name: Apply Cloud Saves (desktop)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud-ci/.github/scripts/install-nexden-cloud.py desktop
+          rm -rf cloud-ci
+          git diff --check
       - name: Add upstream project credits to About screens
         shell: bash
         run: |
@@ -915,6 +959,8 @@ jobs:
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
           - SHA256SUMS.txt: checksums for both installers.
           - gpu-drivers.json: Android GPU driver versions and source information.
+
+          NexDen Cloud automatic sync is opt-in. Enable Cloud Saves in the Nextendo menu; local/cloud conflicts are resolved before launch. The default local account profile is supported. Game exit uploads changes with revision checks.
 
           Nextendo account sign-in is required for online features. Server-side game, version and account support applies. Redirected game TLS requires certificate and hostname verification. Physical-device compatibility and live matchmaking are not universally verified.
 
