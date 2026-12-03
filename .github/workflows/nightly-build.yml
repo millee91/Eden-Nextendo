@@ -103,14 +103,20 @@ jobs:
               grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fxq armada-gpu-driver.json "$RUNNER_TEMP/combined-assets.txt"; then
+            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fxq armada-gpu-driver.json "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fxq armada-pgo.json "$RUNNER_TEMP/combined-assets.txt"; then
               echo "armada=true" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
+              armada_backfill=true
             else
               echo "armada=false" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
+              armada_backfill=false
             fi
-            if [ "${{ github.event_name }}" != schedule ]; then
+            if [ "$armada_backfill" = true ]; then
+              echo "android=false" >> "$GITHUB_OUTPUT"
+              echo "steamdeck=false" >> "$GITHUB_OUTPUT"
+              echo "Only ArmadaOS requires a PGO refresh; retaining published Android and Steam Deck assets." >> "$GITHUB_STEP_SUMMARY"
+            elif [ "${{ github.event_name }}" != schedule ]; then
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
               echo "Existing Nightly release retained; building updated private artifacts." >> "$GITHUB_STEP_SUMMARY"
@@ -884,7 +890,7 @@ jobs:
           if-no-files-found: warn
 
   armada:
-    name: Build native ArmadaOS ARM64 (NCE + Banners Turnip)
+    name: Build native ArmadaOS ARM64 (NCE + PGO + Banners Turnip)
     needs: discover
     if: ${{ needs.discover.outputs.armada == 'true' }}
     runs-on: ubuntu-24.04-arm
@@ -1043,7 +1049,7 @@ jobs:
         run: |
           set -euxo pipefail
           sudo apt-get update
-          sudo apt-get install -y unzip binutils clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
+          sudo apt-get install -y unzip binutils llvm-19 clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
           python3 -m venv "$RUNNER_TEMP/eden-tools"
           "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
           echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
@@ -1104,7 +1110,26 @@ jobs:
           nm -D "$RUNNER_TEMP/libva-prefix/lib/libva.so.2" > "$RUNNER_TEMP/libva-symbols.txt"
           grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/libva-symbols.txt"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libva-prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Fetch and validate official Eden PGO profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile="$RUNNER_TEMP/eden.profdata"
+          curl -fsSL --retry 5 --retry-all-errors 'https://api.github.com/repos/Eden-CI/PGO/releases/latest' > "$RUNNER_TEMP/eden-pgo-release.json"
+          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-19", architecture:"aarch64", optimization:"PGO", flags:"-O3 -pipe -march=armv8.2-a+lse+rcpc -mtune=cortex-a715"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/armada-pgo.json"
+          url="$(jq -er .url "$RUNNER_TEMP/armada-pgo.json")"
+          [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
+          curl -fL --retry 5 --retry-all-errors -o "$profile" "$url"
+          printf '%s  %s\n' "$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/armada-pgo.json")" "$profile" | sha256sum -c -
+          llvm-profdata-19 show "$profile" | tee "$RUNNER_TEMP/armada-pgo-profile.log"
+          grep -E 'Total functions: [1-9][0-9]*' "$RUNNER_TEMP/armada-pgo-profile.log"
+          printf 'int main() { return 0; }\n' > "$RUNNER_TEMP/pgo-probe.cpp"
+          clang++-19 -O3 -fprofile-use="$profile" -Wno-profile-instr-unprofiled "$RUNNER_TEMP/pgo-probe.cpp" -o "$RUNNER_TEMP/pgo-probe"
+          "$RUNNER_TEMP/pgo-probe"
+          echo "EDEN_PGO_PROFILE=$profile" >> "$GITHUB_ENV"
+          echo "ArmadaOS: official Eden PGO $(jq -r .tag "$RUNNER_TEMP/armada-pgo.json")" >> "$GITHUB_STEP_SUMMARY"
       - name: Restore Linux compiler cache
+        if: false # Eden upstream disables compiler cache for PGO
         id: cc
         uses: actions/cache/restore@v4
         with:
@@ -1123,13 +1148,13 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ccache --zero-stats
+          test -s "$EDEN_PGO_PROFILE"
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DYUZU_BUILD_PRESET=custom \
             -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib" \
             -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
-            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715" \
-            -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
             -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
@@ -1137,12 +1162,13 @@ jobs:
             -DYUZU_USE_BUNDLED_SIRIT=OFF -DYUZU_DISABLE_LLVM=ON \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DYUZU_CMD=OFF \
             -DYUZU_ROOM_STANDALONE=OFF -DYUZU_INSTALL_UDEV_RULES=OFF \
-            -DUSE_CCACHE=ON -DENABLE_LTO=ON -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
+            -DUSE_CCACHE=OFF -DENABLE_LTO=ON -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
             2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
       - name: Compile Qt desktop emulator
         shell: bash
         run: |
           set -o pipefail
+          grep -F -- "-fprofile-use=$EDEN_PGO_PROFILE" build/build.ninja >/dev/null
           cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
       - name: Stage and package AppImage
         shell: bash
@@ -1206,6 +1232,8 @@ jobs:
           if [ ! -f "$driver_dir/libvulkan_freedreno.so" ]; then cp -L "${driver_libs[0]}" "$driver_dir/libvulkan_freedreno.so"; fi
           jq -n '{file_format_version:"1.0.0",ICD:{library_path:"./libvulkan_freedreno.so",api_version:"1.4.0"}}' > "$driver_dir/nexden_icd.json"
           cp "$driver_dir/source.json" artifacts/armada-gpu-driver.json
+          cp "$RUNNER_TEMP/armada-pgo.json" artifacts/armada-pgo.json
+          cp "$RUNNER_TEMP/armada-pgo.json" "$driver_dir/pgo.json"
           # The isolated launcher selects the bundled driver only for this process.
           rm -f AppDir/AppRun
           cat > AppDir/AppRun <<'EOF'
@@ -1242,7 +1270,7 @@ jobs:
             -o "$runtime" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64?nextendo=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           printf '%s  %s\n' '9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900' "$runtime" | sha256sum -c -
           ARCH=aarch64 appimagetool-aarch64.AppImage --runtime-file "$runtime" AppDir artifacts/Eden-Nextendo-ArmadaOS-aarch64.AppImage
-          (cd artifacts && sha256sum *.AppImage armada-gpu-driver.json > SHA256SUMS.txt)
+          (cd artifacts && sha256sum *.AppImage armada-gpu-driver.json armada-pgo.json > SHA256SUMS.txt)
       - name: Verify AppImage and launch Qt desktop in virtual X11
         shell: bash
         run: |
@@ -1298,7 +1326,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Report compiler cache
-        if: always()
+        if: false
         run: ccache --show-stats | tee "$RUNNER_TEMP/linux-ccache.log"
       - name: Save Linux compiler cache after build
         if: always() && !cancelled() && steps.cc.outcome == 'success'
@@ -1322,6 +1350,8 @@ jobs:
             ${{ runner.temp }}/linux-build.log
             ${{ runner.temp }}/linux-version.log
             ${{ runner.temp }}/linux-ccache.log
+            ${{ runner.temp }}/armada-pgo-profile.log
+            ${{ runner.temp }}/armada-pgo.json
           retention-days: 7
           if-no-files-found: warn
 
@@ -1392,11 +1422,11 @@ jobs:
           test "$(sha256sum "${images[0]}" | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "${image_sums[0]}")"
           (cd release-input/armada && sha256sum -c SHA256SUMS.txt)
           mkdir -p release-output
-          cp release-input/armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage release-input/armada/armada-gpu-driver.json release-output/
+          cp release-input/armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage release-input/armada/armada-gpu-driver.json release-input/armada/armada-pgo.json release-output/
           cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
           cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
           cp "${manifests[0]}" release-output/gpu-drivers.json
-          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage Eden-Nextendo-ArmadaOS-aarch64.AppImage armada-gpu-driver.json > SHA256SUMS.txt)
+          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage Eden-Nextendo-ArmadaOS-aarch64.AppImage armada-gpu-driver.json armada-pgo.json > SHA256SUMS.txt)
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             python3 - <<'PY'
           import json, os
@@ -1416,8 +1446,9 @@ jobs:
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
-          - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver).
+          - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver).
           - armada-gpu-driver.json: bundled Banners Turnip source and checksum.
+          - armada-pgo.json: official Eden PGO profile provenance and checksum.
           - SHA256SUMS.txt: checksums for all three installers.
           - gpu-drivers.json: Android GPU driver versions and source information.
 
@@ -1489,15 +1520,16 @@ jobs:
           mkdir -p existing
           gh release download "$tag" --dir existing --pattern SHA256SUMS.txt
           gh release view "$tag" --json body --jq .body > existing/notes.md
-          sed -i '/  Eden-Nextendo-ArmadaOS-aarch64.AppImage$/d; /  armada-gpu-driver.json$/d' existing/SHA256SUMS.txt
+          sed -i '/  Eden-Nextendo-ArmadaOS-aarch64.AppImage$/d; /  armada-gpu-driver.json$/d; /  armada-pgo.json$/d' existing/SHA256SUMS.txt
           cat armada/SHA256SUMS.txt >> existing/SHA256SUMS.txt
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             gh release download "$tag" --dir existing --pattern update.json
             python3 - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
           path = Path("existing/update.json")
           data = json.loads(path.read_text())
+          data["build"] = max(int(data["build"]), int(os.environ["GITHUB_RUN_NUMBER"]))
           for line in Path("armada/SHA256SUMS.txt").read_text().splitlines():
               digest, name = line.split()
               data["sha256"][name] = digest
@@ -1507,7 +1539,10 @@ jobs:
           if ! grep -Fq 'Eden-Nextendo-ArmadaOS-aarch64.AppImage' existing/notes.md; then
             printf '\nArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver). Driver credits: https://github.com/The412Banner/Banners-Turnip\n' >> existing/notes.md
           fi
-          gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage armada/armada-gpu-driver.json --clobber
+          if ! grep -Fq "official Eden PGO profile" existing/notes.md; then
+            printf '\nArmadaOS uses the official Eden PGO profile (%s), compiled natively for ARM64. See armada-pgo.json for provenance.\n' "$(jq -r .tag armada/armada-pgo.json)" >> existing/notes.md
+          fi
+          gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage armada/armada-gpu-driver.json armada/armada-pgo.json --clobber
           gh release upload "$tag" existing/SHA256SUMS.txt --clobber
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             gh release upload "$tag" existing/update.json --clobber
