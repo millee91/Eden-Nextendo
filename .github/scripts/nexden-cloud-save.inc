@@ -146,6 +146,20 @@ void CloudUnpack(std::string_view in, const fs::path& stage, const std::string& 
         throw std::runtime_error("Empty cloud archive");
 }
 
+enum class CloudLaunchPlan { Unchanged, Upload, Restore, Conflict };
+CloudLaunchPlan CloudPlan(bool local, bool remote, bool equal) {
+    if (local && remote)
+        return equal ? CloudLaunchPlan::Unchanged : CloudLaunchPlan::Conflict;
+    if (local)
+        return CloudLaunchPlan::Upload;
+    if (remote)
+        return CloudLaunchPlan::Restore;
+    return CloudLaunchPlan::Unchanged;
+}
+bool CloudUploadRequired(std::string_view baseline, std::string_view current) {
+    return !current.empty() && current != baseline;
+}
+
 CloudReply CloudRequest(const std::string& title, const std::string* data,
                         const std::string& revision, u64 generation, bool renew, bool versions = false) {
     auto request = [&]() -> CloudReply {
@@ -460,9 +474,10 @@ std::string CloudAutoBegin(const std::string& title, const std::filesystem::path
             return "WARN: Invalid cloud checksum. Playing locally without syncing.";
         if (Common::NextendoAccount::GetGeneration() != generation)
             return "CANCEL: Nextendo account changed during synchronization.";
-        bool use_cloud = remote.status == 200 && local.empty();
-        bool use_local = !local.empty() && remote.status == 404;
-        if (!local.empty() && remote.status == 200 && local != remote.body) {
+        const auto plan = CloudPlan(!local.empty(), remote.status == 200, local == remote.body);
+        bool use_cloud = plan == CloudLaunchPlan::Restore;
+        bool use_local = plan == CloudLaunchPlan::Upload;
+        if (plan == CloudLaunchPlan::Conflict) {
             const std::string message = fmt::format(
                 "Local and cloud saves differ.\n\nLocal save: {} bytes\nLast modified: {}\n\n"
                 "Cloud save: {} bytes\nLast uploaded: {}\nRevision: {}\n\n"
@@ -522,7 +537,7 @@ std::string CloudAutoEnd() {
         auto archive = CloudLocal(session.dir, session.title);
         const auto hash = CloudDigest(archive);
         // Never propagate deletion and never upload unchanged data.
-        if (archive.empty() || hash == session.baseline)
+        if (!CloudUploadRequired(session.baseline, hash))
             return {};
         auto result = CloudRequest(session.title, &archive, session.revision, session.generation, true);
         if ((result.status == 200 || result.status == 201) && CloudRevision(result.etag) &&

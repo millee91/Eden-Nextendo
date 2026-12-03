@@ -12,6 +12,7 @@ harness = r'''
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -36,6 +37,15 @@ int main(int argc, char** argv) {
     { std::ofstream f(src / "zero", std::ios::binary); }
     const std::string title = "0100AABBCCDDEEFF";
     require(CloudTitle(title));
+    require(CloudPlan(false,false,true) == CloudLaunchPlan::Unchanged);
+    require(CloudPlan(true,false,false) == CloudLaunchPlan::Upload);
+    require(CloudPlan(false,true,false) == CloudLaunchPlan::Restore);
+    require(CloudPlan(true,true,true) == CloudLaunchPlan::Unchanged);
+    require(CloudPlan(true,true,false) == CloudLaunchPlan::Conflict);
+    require(!CloudUploadRequired("same","same"));
+    require(!CloudUploadRequired("old",""));
+    require(CloudUploadRequired("old","new"));
+    require(CloudUploadRequired("","first"));
     require(!CloudTitle("../bad"));
     require(!CloudPath("../outside"));
     require(!CloudPath("dir/../outside"));
@@ -72,7 +82,7 @@ int main(int argc, char** argv) {
     bool symlink_rejected=false;
     try { (void)CloudPack(src,title); } catch (const std::exception&) { symlink_rejected=true; }
     require(symlink_rejected);
-    std::cout << "Cloud archive round-trip, truncation, duplicate, title, traversal and symlink tests passed\n";
+    std::cout << "Cloud archive and automatic sync decision tests passed\n";
 }
 '''
 with tempfile.TemporaryDirectory() as work:
