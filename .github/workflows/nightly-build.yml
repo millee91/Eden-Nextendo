@@ -174,9 +174,58 @@ jobs:
           git merge-base --is-ancestor "$base" "$port"
           git merge-base --is-ancestor "$base" "$NIGHTLY_SHA"
           git merge-base --is-ancestor "$NIGHTLY_SHA" upstream/master
-          git diff --binary "$base" "$port" > "$RUNNER_TEMP/nextendo-port.patch"
+          # Merge dependency declarations and web target additions structurally; preserve upstream edits.
+          git diff --binary "$base" "$port" -- . ':!cpmfile.json' ':!src/web_service/CMakeLists.txt' > "$RUNNER_TEMP/nextendo-port.patch"
           git checkout --detach "$NIGHTLY_SHA"
           git apply --3way --index "$RUNNER_TEMP/nextendo-port.patch"
+          python3 - "$base" "$port" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          base, port = sys.argv[1:]
+          def original(ref, path):
+              return subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
+          path = Path("cpmfile.json")
+          before = json.loads(original(base, path))
+          wanted = json.loads(original(port, path))
+          upstream = json.loads(path.read_text())
+          changed = {k for k in before.keys() | wanted.keys() if before.get(k) != wanted.get(k)}
+          if changed != {"fmt", "httplib", "nlohmann"} or changed & before.keys():
+              raise SystemExit(f"Unreviewed port dependency changes: {changed}")
+          for key in sorted(changed):
+              if key not in upstream:
+                  upstream[key] = wanted[key]
+              elif key == "httplib":
+                  # The reviewed TLS build depends on the paired pinned version and patch.
+                  current = upstream[key]
+                  if current.get("repo") != wanted[key]["repo"]:
+                      raise SystemExit("Unexpected upstream httplib provider")
+                  upstream[key] = wanted[key]
+              elif upstream[key].get("repo") != wanted[key]["repo"]:
+                  raise SystemExit(f"Unexpected upstream {key} provider")
+          path.write_text(json.dumps(dict(sorted(upstream.items())), indent=4) + "\n")
+          path = Path("src/web_service/CMakeLists.txt")
+          old = original(base, path)
+          new = original(port, path)
+          current = path.read_text()
+          sources = ("mk8d_country_flags.cpp", "mk8d_country_flags.h", "nextendo_api.cpp", "nextendo_api.h")
+          if any(source not in new or source in old for source in sources):
+              raise SystemExit("Unexpected web service source changes in reviewed port")
+          if "add_library(web_service" not in current:
+              raise SystemExit("Upstream web_service target changed")
+          missing = [source for source in sources if source not in current]
+          if missing:
+              current += "\ntarget_sources(web_service PRIVATE " + " ".join(missing) + ")\n"
+          libs = [lib for lib in ("httplib::httplib", "nlohmann_json::nlohmann_json") if lib not in current]
+          if libs:
+              current += "\ntarget_link_libraries(web_service PRIVATE " + " ".join(libs) + ")\n"
+          marker = "# Public OAuth client identity issued specifically for this fork."
+          if new.count(marker) != 1 or "EDEN_NEXTENDO_CLIENT_ID" in current:
+              raise SystemExit("Unexpected OAuth CMake changes; review required")
+          current += "\n" + new[new.index(marker):]
+          path.write_text(current)
+          PY
+          git add cpmfile.json src/web_service/CMakeLists.txt
+          test -z "$(git ls-files -u)"
           expected="$(git rev-parse "$port:.patch/httplib/0001-mingw.patch")"
           actual="$(git rev-parse ":.patch/httplib/0001-mingw.patch")"
           test "$expected" = "$actual"
@@ -507,9 +556,58 @@ jobs:
           git merge-base --is-ancestor "$base" "$port"
           git merge-base --is-ancestor "$base" "$NIGHTLY_SHA"
           git merge-base --is-ancestor "$NIGHTLY_SHA" upstream/master
-          git diff --binary "$base" "$port" > "$RUNNER_TEMP/nextendo-port.patch"
+          # Merge dependency declarations and web target additions structurally; preserve upstream edits.
+          git diff --binary "$base" "$port" -- . ':!cpmfile.json' ':!src/web_service/CMakeLists.txt' > "$RUNNER_TEMP/nextendo-port.patch"
           git checkout --detach "$NIGHTLY_SHA"
           git apply --3way --index "$RUNNER_TEMP/nextendo-port.patch"
+          python3 - "$base" "$port" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          base, port = sys.argv[1:]
+          def original(ref, path):
+              return subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
+          path = Path("cpmfile.json")
+          before = json.loads(original(base, path))
+          wanted = json.loads(original(port, path))
+          upstream = json.loads(path.read_text())
+          changed = {k for k in before.keys() | wanted.keys() if before.get(k) != wanted.get(k)}
+          if changed != {"fmt", "httplib", "nlohmann"} or changed & before.keys():
+              raise SystemExit(f"Unreviewed port dependency changes: {changed}")
+          for key in sorted(changed):
+              if key not in upstream:
+                  upstream[key] = wanted[key]
+              elif key == "httplib":
+                  # The reviewed TLS build depends on the paired pinned version and patch.
+                  current = upstream[key]
+                  if current.get("repo") != wanted[key]["repo"]:
+                      raise SystemExit("Unexpected upstream httplib provider")
+                  upstream[key] = wanted[key]
+              elif upstream[key].get("repo") != wanted[key]["repo"]:
+                  raise SystemExit(f"Unexpected upstream {key} provider")
+          path.write_text(json.dumps(dict(sorted(upstream.items())), indent=4) + "\n")
+          path = Path("src/web_service/CMakeLists.txt")
+          old = original(base, path)
+          new = original(port, path)
+          current = path.read_text()
+          sources = ("mk8d_country_flags.cpp", "mk8d_country_flags.h", "nextendo_api.cpp", "nextendo_api.h")
+          if any(source not in new or source in old for source in sources):
+              raise SystemExit("Unexpected web service source changes in reviewed port")
+          if "add_library(web_service" not in current:
+              raise SystemExit("Upstream web_service target changed")
+          missing = [source for source in sources if source not in current]
+          if missing:
+              current += "\ntarget_sources(web_service PRIVATE " + " ".join(missing) + ")\n"
+          libs = [lib for lib in ("httplib::httplib", "nlohmann_json::nlohmann_json") if lib not in current]
+          if libs:
+              current += "\ntarget_link_libraries(web_service PRIVATE " + " ".join(libs) + ")\n"
+          marker = "# Public OAuth client identity issued specifically for this fork."
+          if new.count(marker) != 1 or "EDEN_NEXTENDO_CLIENT_ID" in current:
+              raise SystemExit("Unexpected OAuth CMake changes; review required")
+          current += "\n" + new[new.index(marker):]
+          path.write_text(current)
+          PY
+          git add cpmfile.json src/web_service/CMakeLists.txt
+          test -z "$(git ls-files -u)"
           expected="$(git rev-parse "$port:.patch/httplib/0001-mingw.patch")"
           actual="$(git rev-parse ":.patch/httplib/0001-mingw.patch")"
           test "$expected" = "$actual"
@@ -922,9 +1020,58 @@ jobs:
           git merge-base --is-ancestor "$base" "$port"
           git merge-base --is-ancestor "$base" "$NIGHTLY_SHA"
           git merge-base --is-ancestor "$NIGHTLY_SHA" upstream/master
-          git diff --binary "$base" "$port" > "$RUNNER_TEMP/nextendo-port.patch"
+          # Merge dependency declarations and web target additions structurally; preserve upstream edits.
+          git diff --binary "$base" "$port" -- . ':!cpmfile.json' ':!src/web_service/CMakeLists.txt' > "$RUNNER_TEMP/nextendo-port.patch"
           git checkout --detach "$NIGHTLY_SHA"
           git apply --3way --index "$RUNNER_TEMP/nextendo-port.patch"
+          python3 - "$base" "$port" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          base, port = sys.argv[1:]
+          def original(ref, path):
+              return subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
+          path = Path("cpmfile.json")
+          before = json.loads(original(base, path))
+          wanted = json.loads(original(port, path))
+          upstream = json.loads(path.read_text())
+          changed = {k for k in before.keys() | wanted.keys() if before.get(k) != wanted.get(k)}
+          if changed != {"fmt", "httplib", "nlohmann"} or changed & before.keys():
+              raise SystemExit(f"Unreviewed port dependency changes: {changed}")
+          for key in sorted(changed):
+              if key not in upstream:
+                  upstream[key] = wanted[key]
+              elif key == "httplib":
+                  # The reviewed TLS build depends on the paired pinned version and patch.
+                  current = upstream[key]
+                  if current.get("repo") != wanted[key]["repo"]:
+                      raise SystemExit("Unexpected upstream httplib provider")
+                  upstream[key] = wanted[key]
+              elif upstream[key].get("repo") != wanted[key]["repo"]:
+                  raise SystemExit(f"Unexpected upstream {key} provider")
+          path.write_text(json.dumps(dict(sorted(upstream.items())), indent=4) + "\n")
+          path = Path("src/web_service/CMakeLists.txt")
+          old = original(base, path)
+          new = original(port, path)
+          current = path.read_text()
+          sources = ("mk8d_country_flags.cpp", "mk8d_country_flags.h", "nextendo_api.cpp", "nextendo_api.h")
+          if any(source not in new or source in old for source in sources):
+              raise SystemExit("Unexpected web service source changes in reviewed port")
+          if "add_library(web_service" not in current:
+              raise SystemExit("Upstream web_service target changed")
+          missing = [source for source in sources if source not in current]
+          if missing:
+              current += "\ntarget_sources(web_service PRIVATE " + " ".join(missing) + ")\n"
+          libs = [lib for lib in ("httplib::httplib", "nlohmann_json::nlohmann_json") if lib not in current]
+          if libs:
+              current += "\ntarget_link_libraries(web_service PRIVATE " + " ".join(libs) + ")\n"
+          marker = "# Public OAuth client identity issued specifically for this fork."
+          if new.count(marker) != 1 or "EDEN_NEXTENDO_CLIENT_ID" in current:
+              raise SystemExit("Unexpected OAuth CMake changes; review required")
+          current += "\n" + new[new.index(marker):]
+          path.write_text(current)
+          PY
+          git add cpmfile.json src/web_service/CMakeLists.txt
+          test -z "$(git ls-files -u)"
           expected="$(git rev-parse "$port:.patch/httplib/0001-mingw.patch")"
           actual="$(git rev-parse ":.patch/httplib/0001-mingw.patch")"
           test "$expected" = "$actual"
