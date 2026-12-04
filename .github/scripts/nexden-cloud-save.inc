@@ -161,7 +161,8 @@ bool CloudUploadRequired(std::string_view baseline, std::string_view current) {
 }
 
 CloudReply CloudRequest(const std::string& title, const std::string* data,
-                        const std::string& revision, u64 generation, bool renew, bool versions = false) {
+                        const std::string& revision, u64 generation, bool renew, bool versions = false,
+                        const std::string& historical = {}) {
     auto request = [&]() -> CloudReply {
         if (Common::NextendoAccount::GetGeneration() != generation)
             return {};
@@ -184,7 +185,8 @@ CloudReply CloudRequest(const std::string& title, const std::string* data,
                 headers.emplace("If-Match", revision);
             headers.emplace("X-Save-SHA256", Common::HexToString(Sha256(*data), false));
         }
-        const auto path = "/v1/saves/" + title + (versions ? "/versions" : "");
+        const auto path = "/v1/saves/" + title + (versions || !historical.empty() ? "/versions" : "") +
+                          (historical.empty() ? "" : "/" + historical);
         auto result = data ? client.Put(path, headers, *data, "application/octet-stream")
                            : client.Get(path, headers);
         if (!result || Common::NextendoAccount::GetGeneration() != generation)
@@ -236,8 +238,45 @@ std::string CloudError(int status) {
 }
 } // namespace
 
+std::string CloudListVersions(const std::string& title) {
+    std::unique_lock lock{cloud_save_mutex, std::try_to_lock};
+    auto error = [](const std::string& message) {
+        return nlohmann::json{{"error", message}}.dump();
+    };
+    if (!lock.owns_lock())
+        return error("Another cloud operation is running.");
+    if (!CloudTitle(title) || !IsClientConfigured() || !Common::NextendoAccount::IsLinked())
+        return error("Sign in to Nextendo first.");
+    try {
+        const auto generation = Common::NextendoAccount::GetGeneration();
+        const auto remote = CloudRequest(title, nullptr, {}, generation, true, true);
+        if (remote.status != 200)
+            return error(CloudError(remote.status));
+        if (remote.body.size() > 65536)
+            return error("Invalid cloud version list.");
+        const auto json = nlohmann::json::parse(remote.body, nullptr, false);
+        if (!json.is_array() || json.size() > 11)
+            return error("Invalid cloud version list.");
+        auto out = nlohmann::json::array();
+        for (const auto& item : json) {
+            if (!item.is_object() || !item.contains("revision") || !item["revision"].is_string() ||
+                !item.contains("updated_at") || !item["updated_at"].is_string() ||
+                !item.contains("size") || !item["size"].is_number_unsigned())
+                return error("Invalid cloud version metadata.");
+            const auto rev = item["revision"].get<std::string>();
+            const auto size = item["size"].get<std::uint64_t>();
+            if (!CloudRevision("\"" + rev + "\"") || size == 0 || size > CloudLimit)
+                return error("Invalid cloud version metadata.");
+            out.push_back({{"revision", rev}, {"updated_at", item["updated_at"]}, {"size", size}});
+        }
+        return out.dump();
+    } catch (const std::exception&) {
+        return error("Could not read cloud version history.");
+    }
+}
+
 std::string CloudSaveDirectory(const std::string& title, const fs::path& input_dir, bool restore,
-                               const std::function<bool()>& game_stopped) {
+                               const std::function<bool()>& game_stopped, const std::string& historical) {
     std::unique_lock lock{cloud_save_mutex, std::try_to_lock};
     if (!lock.owns_lock())
         return "Another cloud operation is running.";
@@ -245,6 +284,8 @@ std::string CloudSaveDirectory(const std::string& title, const fs::path& input_d
         return "Sign in to Nextendo first.";
     if (!game_stopped())
         return "Stop emulation before using Cloud Saves.";
+    if (!historical.empty() && (!restore || !CloudRevision("\"" + historical + "\"")))
+        return "Invalid cloud backup revision.";
     const auto generation = Common::NextendoAccount::GetGeneration();
     try {
         auto dir = input_dir.lexically_normal();
@@ -278,10 +319,10 @@ std::string CloudSaveDirectory(const std::string& title, const fs::path& input_d
                 return "Cloud backup saved. Previous cloud versions are retained.";
             return CloudError(result.status);
         }
-        auto remote = CloudRequest(title, nullptr, {}, generation, true);
+        auto remote = CloudRequest(title, nullptr, {}, generation, true, false, historical);
         if (remote.status != 200)
             return CloudError(remote.status);
-        if (!CloudVerified(remote))
+        if (!CloudVerified(remote) || (!historical.empty() && remote.etag != "\"" + historical + "\""))
             return "Invalid cloud checksum or revision. Local saves are unchanged.";
         if (!game_stopped() || Common::NextendoAccount::GetGeneration() != generation)
             return "Account or game state changed. Local saves are unchanged.";
