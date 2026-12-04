@@ -10,8 +10,8 @@ permissions:
   contents: read
 concurrency:
   group: eden-nightly-build
-  # A release upload must never be interrupted by a newer commit.
-  cancel-in-progress: false
+  # A superseded build may leave a private draft, never a partial published release.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   discover:
     runs-on: ubuntu-latest
@@ -41,6 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m py_compile cloud-ci/.github/scripts/install-nexden-cloud.py cloud-ci/.github/scripts/install-nexden-updater.py
           python3 cloud-ci/.github/scripts/test-nexden-cloud-archive.py
           rm -rf cloud-ci
       - name: Validate dedicated signing key before expensive builds
@@ -743,9 +744,68 @@ jobs:
               p.write_text(s.replace(old, new))
           elif s.count(old) != 0 or s.count(new) != 1:
               raise SystemExit("Handheld navigation implementation changed upstream; review required")
+          p = Path("src/yuzu/main_window.cpp")
+          s = p.read_text()
+          old = '    this->config = std::make_unique<QtConfig>();'
+          new = old + '''
+              // Apply the new handheld defaults once, including existing NexDen installations.
+              // Later explicit user choices are retained.
+              {
+                  QSettings migration;
+                  if (!migration.value(QStringLiteral("nexden/controllerDefaultsV1"), false).toBool()) {
+                      Settings::values.controller_navigation.SetValue(true);
+                      if (Settings::values.controller_applet_mode.GetValue() == Settings::AppletMode::HLE)
+                          Settings::values.controller_applet_mode.SetValue(Settings::AppletMode::ConsoleMode);
+                      config->SaveAllValues();
+                      migration.setValue(QStringLiteral("nexden/controllerDefaultsV1"), true);
+                      migration.sync();
+                  }
+              }'''
+          if s.count(old) != 1 or 'nexden/controllerDefaultsV1' in s:
+              raise SystemExit("Desktop controller migration anchor changed")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/game/game_list.cpp")
+          s = p.read_text()
+          old = '#include <QApplication>'
+          if s.count(old) != 1:
+              raise SystemExit("Desktop dialog navigation includes changed")
+          s = s.replace(old, old + '\n#include <QMessageBox>\n#include <QInputDialog>\n#include <QProgressDialog>')
+          old = '''                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
+                              return;
+                          }'''
+          # Match indentation literally as it appears in the source.
+          old = '                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {\n                    return;\n                }'
+          new = '''                if (auto* popup = QApplication::activePopupWidget()) {
+                              QCoreApplication::postEvent(popup, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
+                              return;
+                          }
+                          if (auto* modal = QApplication::activeModalWidget()) {
+                              // Do not feed navigation into controller-binding or emulation dialogs.
+                              const bool message = qobject_cast<QMessageBox*>(modal) != nullptr;
+                              const bool input = qobject_cast<QInputDialog*>(modal) != nullptr;
+                              const bool progress = qobject_cast<QProgressDialog*>(modal) != nullptr;
+                              if (message || input || (progress && key == Qt::Key_Escape)) {
+                                  QWidget* target = QApplication::focusWidget();
+                                  if (!target || (target != modal && !modal->isAncestorOf(target)))
+                                      target = modal;
+                                  Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+                                  auto dialog_key = key;
+                                  if (message && (key == Qt::Key_Left || key == Qt::Key_Up)) {
+                                      dialog_key = Qt::Key_Backtab;
+                                      modifiers = Qt::ShiftModifier;
+                                  } else if (message && (key == Qt::Key_Right || key == Qt::Key_Down)) {
+                                      dialog_key = Qt::Key_Tab;
+                                  }
+                                  QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, dialog_key, modifiers));
+                              }
+                              return;
+                          }'''
+          if s.count(old) != 1:
+              raise SystemExit("Desktop dialog navigation anchor changed")
+          p.write_text(s.replace(old, new))
           PY
           git diff --check
-          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
+          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp src/yuzu/main_window.cpp src/yuzu/game/game_list.cpp
       - name: Keep emulated airplane mode off when loading configuration
         shell: bash
         run: |
@@ -1306,9 +1366,68 @@ jobs:
               p.write_text(s.replace(old, new))
           elif s.count(old) != 0 or s.count(new) != 1:
               raise SystemExit("Handheld navigation implementation changed upstream; review required")
+          p = Path("src/yuzu/main_window.cpp")
+          s = p.read_text()
+          old = '    this->config = std::make_unique<QtConfig>();'
+          new = old + '''
+              // Apply the new handheld defaults once, including existing NexDen installations.
+              // Later explicit user choices are retained.
+              {
+                  QSettings migration;
+                  if (!migration.value(QStringLiteral("nexden/controllerDefaultsV1"), false).toBool()) {
+                      Settings::values.controller_navigation.SetValue(true);
+                      if (Settings::values.controller_applet_mode.GetValue() == Settings::AppletMode::HLE)
+                          Settings::values.controller_applet_mode.SetValue(Settings::AppletMode::ConsoleMode);
+                      config->SaveAllValues();
+                      migration.setValue(QStringLiteral("nexden/controllerDefaultsV1"), true);
+                      migration.sync();
+                  }
+              }'''
+          if s.count(old) != 1 or 'nexden/controllerDefaultsV1' in s:
+              raise SystemExit("Desktop controller migration anchor changed")
+          p.write_text(s.replace(old, new))
+          p = Path("src/yuzu/game/game_list.cpp")
+          s = p.read_text()
+          old = '#include <QApplication>'
+          if s.count(old) != 1:
+              raise SystemExit("Desktop dialog navigation includes changed")
+          s = s.replace(old, old + '\n#include <QMessageBox>\n#include <QInputDialog>\n#include <QProgressDialog>')
+          old = '''                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
+                              return;
+                          }'''
+          # Match indentation literally as it appears in the source.
+          old = '                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {\n                    return;\n                }'
+          new = '''                if (auto* popup = QApplication::activePopupWidget()) {
+                              QCoreApplication::postEvent(popup, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
+                              return;
+                          }
+                          if (auto* modal = QApplication::activeModalWidget()) {
+                              // Do not feed navigation into controller-binding or emulation dialogs.
+                              const bool message = qobject_cast<QMessageBox*>(modal) != nullptr;
+                              const bool input = qobject_cast<QInputDialog*>(modal) != nullptr;
+                              const bool progress = qobject_cast<QProgressDialog*>(modal) != nullptr;
+                              if (message || input || (progress && key == Qt::Key_Escape)) {
+                                  QWidget* target = QApplication::focusWidget();
+                                  if (!target || (target != modal && !modal->isAncestorOf(target)))
+                                      target = modal;
+                                  Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+                                  auto dialog_key = key;
+                                  if (message && (key == Qt::Key_Left || key == Qt::Key_Up)) {
+                                      dialog_key = Qt::Key_Backtab;
+                                      modifiers = Qt::ShiftModifier;
+                                  } else if (message && (key == Qt::Key_Right || key == Qt::Key_Down)) {
+                                      dialog_key = Qt::Key_Tab;
+                                  }
+                                  QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, dialog_key, modifiers));
+                              }
+                              return;
+                          }'''
+          if s.count(old) != 1:
+              raise SystemExit("Desktop dialog navigation anchor changed")
+          p.write_text(s.replace(old, new))
           PY
           git diff --check
-          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
+          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp src/yuzu/main_window.cpp src/yuzu/game/game_list.cpp
       - name: Keep emulated airplane mode off when loading configuration
         shell: bash
         run: |
@@ -1801,8 +1920,8 @@ jobs:
 
           NexDen branding: ND v1
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
-          Desktop controls: Modern Console automatic assignment v1
-          Desktop updater: architecture-aware v2
+          Desktop controls: Modern Console automatic assignment and one-time migration v2
+          Desktop updater: architecture-aware and immutable release selection v3
           Airplane mode: off on global and per-game config load v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
@@ -1818,6 +1937,7 @@ jobs:
           Official Eden Nightly: $NIGHTLY_TAG
           NexDen source revision: $GITHUB_SHA
           Release policy: immutable complete three-platform build
+          Cloud Saves: version history and responsive desktop dialogs
           Upstream source: $SOURCE_SHA
           Android port: 9eb8db12434985d16a75a249bd318bd7b26935a3
           Steam Deck port: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
