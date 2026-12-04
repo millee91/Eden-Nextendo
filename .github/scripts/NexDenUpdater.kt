@@ -75,7 +75,7 @@ object NexDenUpdater {
         val releases = JSONArray(text(api + "/releases?per_page=10"))
         var newest: JSONObject? = null
         var newestRun = 0L
-        val tagPattern = Regex("nightly-v([0-9]+)\\\\.[0-9a-f]{10}-r3")
+        val tagPattern = Regex("nightly-v([0-9]+)[.][0-9a-f]{10}-r3")
         for (i in 0 until releases.length()) {
             val r = releases.getJSONObject(i)
             val run = tagPattern.matchEntire(r.getString("tag_name"))
