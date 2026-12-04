@@ -69,6 +69,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
           GH_REPO: millee91/NexDen-Releases
+          RELEASE_METADATA_ONLY: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean release assets') }}
           NEXDEN_SIGNING_READY: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 != '' && secrets.NEXDEN_ANDROID_KEYSTORE_PASS != '' && secrets.NEXDEN_ANDROID_KEY_ALIAS != '' }}
         run: |
           set -euo pipefail
@@ -96,14 +97,14 @@ jobs:
           combined="nightly-$tag-$channel"
           if grep -Fxq "$combined" "$RUNNER_TEMP/published.txt"; then
             gh release view "$combined" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/combined-assets.txt"
-            for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage gpu-drivers.json SHA256SUMS.txt; do
+            for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage SHA256SUMS.txt; do
               grep -Fxq "$asset" "$RUNNER_TEMP/combined-assets.txt"
             done
             if [ "$channel" = r3 ]; then
               grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fxq armada-gpu-driver.json "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fxq armada-pgo.json "$RUNNER_TEMP/combined-assets.txt"; then
+            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt"; then
               echo "armada=true" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
               armada_backfill=true
@@ -116,7 +117,7 @@ jobs:
               echo "android=false" >> "$GITHUB_OUTPUT"
               echo "steamdeck=false" >> "$GITHUB_OUTPUT"
               echo "Only ArmadaOS requires a PGO refresh; retaining published Android and Steam Deck assets." >> "$GITHUB_STEP_SUMMARY"
-            elif [ "${{ github.event_name }}" != schedule ]; then
+            elif [ "${{ github.event_name }}" != schedule ] && [ "$RELEASE_METADATA_ONLY" != true ]; then
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
               echo "Existing Nightly release retained; building updated private artifacts." >> "$GITHUB_STEP_SUMMARY"
@@ -1569,11 +1570,10 @@ jobs:
           test "$(sha256sum "${images[0]}" | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "${image_sums[0]}")"
           (cd release-input/armada && sha256sum -c SHA256SUMS.txt)
           mkdir -p release-output
-          cp release-input/armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage release-input/armada/armada-gpu-driver.json release-input/armada/armada-pgo.json release-output/
+          cp release-input/armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage release-output/
           cp "${apks[0]}" release-output/Eden-Nextendo-Android-arm64.apk
           cp "${images[0]}" release-output/Eden-Nextendo-SteamDeck-x86_64.AppImage
-          cp "${manifests[0]}" release-output/gpu-drivers.json
-          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage Eden-Nextendo-ArmadaOS-aarch64.AppImage armada-gpu-driver.json armada-pgo.json > SHA256SUMS.txt)
+          (cd release-output && sha256sum Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage Eden-Nextendo-ArmadaOS-aarch64.AppImage > SHA256SUMS.txt)
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             python3 - <<'PY'
           import json, os
@@ -1594,10 +1594,7 @@ jobs:
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
           - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver).
-          - armada-gpu-driver.json: bundled Banners Turnip source and checksum.
-          - armada-pgo.json: official Eden PGO profile provenance and checksum.
           - SHA256SUMS.txt: checksums for all three installers.
-          - gpu-drivers.json: Android GPU driver versions and source information.
 
           NexDen Cloud automatic sync is opt-in. Enable Cloud Saves in the Nextendo menu; local/cloud conflicts are resolved before launch. The default local account profile is supported. Game exit uploads changes with revision checks.
 
@@ -1621,7 +1618,12 @@ jobs:
             printf '\nPrivate in-app updater enabled on all three platforms. Android uses a dedicated signing key: migration from an r2 development-signed APK requires exporting app data and installing the r3 APK once.\n' >> release-notes.md
           fi
           printf '\nBundled Android GPU drivers:\n' >> release-notes.md
-          jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' release-output/gpu-drivers.json >> release-notes.md
+          jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' "${manifests[0]}" >> release-notes.md
+          for meta in "${manifests[0]}" release-input/armada/armada-gpu-driver.json release-input/armada/armada-pgo.json; do
+            printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$(basename "$meta")" >> release-notes.md
+            jq . "$meta" >> release-notes.md
+            printf '```\n\n</details>\n' >> release-notes.md
+          done
       - name: Publish complete release from draft
         shell: bash
         env:
@@ -1668,7 +1670,7 @@ jobs:
           gh release download "$tag" --dir existing --pattern SHA256SUMS.txt
           gh release view "$tag" --json body --jq .body > existing/notes.md
           sed -i '/  Eden-Nextendo-ArmadaOS-aarch64.AppImage$/d; /  armada-gpu-driver.json$/d; /  armada-pgo.json$/d' existing/SHA256SUMS.txt
-          cat armada/SHA256SUMS.txt >> existing/SHA256SUMS.txt
+          grep -E "  Eden-Nextendo-ArmadaOS-aarch64[.]AppImage$" armada/SHA256SUMS.txt >> existing/SHA256SUMS.txt
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             gh release download "$tag" --dir existing --pattern update.json
             python3 - <<'PY'
@@ -1677,9 +1679,12 @@ jobs:
           path = Path("existing/update.json")
           data = json.loads(path.read_text())
           data["build"] = max(int(data["build"]), int(os.environ["GITHUB_RUN_NUMBER"]))
+          for name in ("gpu-drivers.json", "armada-gpu-driver.json", "armada-pgo.json"):
+              data["sha256"].pop(name, None)
           for line in Path("armada/SHA256SUMS.txt").read_text().splitlines():
               digest, name = line.split()
-              data["sha256"][name] = digest
+              if name == "Eden-Nextendo-ArmadaOS-aarch64.AppImage":
+                  data["sha256"][name] = digest
           path.write_text(json.dumps(data, indent=2) + "\n")
           PY
           fi
@@ -1687,11 +1692,97 @@ jobs:
             printf '\nArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver). Driver credits: https://github.com/The412Banner/Banners-Turnip\n' >> existing/notes.md
           fi
           if ! grep -Fq "official Eden PGO profile" existing/notes.md; then
-            printf '\nArmadaOS uses the official Eden PGO profile (%s), compiled natively for ARM64. See armada-pgo.json for provenance.\n' "$(jq -r .tag armada/armada-pgo.json)" >> existing/notes.md
+            printf '\nArmadaOS uses the official Eden PGO profile (%s), compiled natively for ARM64. See the build provenance below.\n' "$(jq -r .tag armada/armada-pgo.json)" >> existing/notes.md
           fi
-          gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage armada/armada-gpu-driver.json armada/armada-pgo.json --clobber
+          for meta in armada/armada-gpu-driver.json armada/armada-pgo.json; do
+            printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$(basename "$meta")" >> existing/notes.md
+            jq . "$meta" >> existing/notes.md
+            printf '```\n\n</details>\n' >> existing/notes.md
+          done
+          gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage --clobber
           gh release upload "$tag" existing/SHA256SUMS.txt --clobber
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             gh release upload "$tag" existing/update.json --clobber
           fi
           gh release edit "$tag" --notes-file existing/notes.md
+
+  tidy_release_metadata:
+    name: Move build metadata into private release notes
+    needs: [discover, release_combined, release_armada_backfill]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && (needs.release_combined.result == 'success' || needs.release_combined.result == 'skipped') && (needs.release_armada_backfill.result == 'success' || needs.release_armada_backfill.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_REPO: millee91/NexDen-Releases
+      GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+    steps:
+      - name: Preserve metadata, checksums and updater; remove redundant JSON assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^nightly-v[0-9]+[.][0-9a-f]{10}-r[23]$"))) | .tag_name' > "$RUNNER_TEMP/tags.txt"
+          while IFS= read -r tag; do
+            gh release view "$tag" --json assets,body > "$RUNNER_TEMP/release.json"
+            dir="$(mktemp -d)"
+            jq -r .body "$RUNNER_TEMP/release.json" > "$dir/notes.md"
+            changed=()
+            for name in gpu-drivers.json armada-gpu-driver.json armada-pgo.json; do
+              if jq -e --arg n "$name" '.assets | any(.name == $n)' "$RUNNER_TEMP/release.json" >/dev/null; then
+                gh release download "$tag" --dir "$dir" --pattern "$name"
+                jq -e 'type == "object" or type == "array"' "$dir/$name" >/dev/null
+                if ! grep -Fq "<summary>$name — build provenance</summary>" "$dir/notes.md"; then
+                  printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$name" >> "$dir/notes.md"
+                  jq . "$dir/$name" >> "$dir/notes.md"
+                  printf '```\n\n</details>\n' >> "$dir/notes.md"
+                fi
+                changed+=("$name")
+              fi
+            done
+            if [ "${#changed[@]}" -eq 0 ]; then rm -rf "$dir"; continue; fi
+            gh release download "$tag" --dir "$dir" --pattern SHA256SUMS.txt
+            if [[ "$tag" == *-r3 ]]; then
+              gh release download "$tag" --dir "$dir" --pattern update.json
+            fi
+            python3 - "$dir" "$tag" "$RUNNER_TEMP/release.json" <<'PY'
+          import json, re, sys, hashlib
+          from pathlib import Path
+          root, tag, release = Path(sys.argv[1]), sys.argv[2], json.loads(Path(sys.argv[3]).read_text())
+          metadata = {"gpu-drivers.json", "armada-gpu-driver.json", "armada-pgo.json"}
+          sums = root / "SHA256SUMS.txt"
+          original = sums.read_text()
+          hashes = dict((name, digest) for digest, name in (line.split() for line in original.splitlines() if line.strip()))
+          assets = {x["name"]: x for x in release["assets"]}
+          installers = {n for n in assets if n.endswith((".apk", ".AppImage"))}
+          assert installers and installers <= hashes.keys()
+          for n in installers:
+              assert re.fullmatch(r"[a-f0-9]{64}", hashes[n])
+              digest = assets[n].get("digest")
+              if digest:
+                  assert digest == "sha256:" + hashes[n], n
+          for n in metadata:
+              if (root / n).exists() and n in hashes:
+                  assert hashlib.sha256((root / n).read_bytes()).hexdigest() == hashes[n], n
+          sums.write_text("".join(f"{h}  {n}\n" for n,h in hashes.items() if n not in metadata))
+          # Never rewrite existing update.json: deployed apps read binary hashes only.
+          # Its build number and binary hashes must remain valid during this metadata migration.
+          manifest = root / "update.json"
+          if manifest.exists():
+              data = json.loads(manifest.read_text())
+              assert data["tag"] == tag and int(data["build"]) > 0
+              assert all(data["sha256"].get(n) == hashes[n] for n in installers)
+          notes = root / "notes.md"
+          body = notes.read_text()
+          body = "\n".join(line for line in body.splitlines() if not any(line.startswith("- " + n + ":") for n in metadata)) + "\n"
+          notes.write_text(body)
+          PY
+            gh release edit "$tag" --notes-file "$dir/notes.md"
+            gh release upload "$tag" "$dir/SHA256SUMS.txt" --clobber
+            for name in "${changed[@]}"; do
+              gh release delete-asset "$tag" "$name" --yes
+            done
+            gh release view "$tag" --json assets --jq '.assets[].name'
+            echo "Cleaned $tag; installers and update.json unchanged." >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "$dir"
+          done < "$RUNNER_TEMP/tags.txt"
