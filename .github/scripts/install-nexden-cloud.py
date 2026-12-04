@@ -33,7 +33,7 @@ edit(api, [
 ])
 edit("src/web_service/nextendo_api.h", [
     ('#include <functional>\n', '#include <functional>\n#include <filesystem>\n'),
-    ('struct Profile {', 'std::string CloudSaveDirectory(const std::string& title, const std::filesystem::path& dir,\n                               bool restore, const std::function<bool()>& game_stopped, const std::string& historical = {});\nstd::string CloudListVersions(const std::string& title);\nstd::string CloudAutoBegin(const std::string& title, const std::filesystem::path& dir, const std::function<int(const std::string&)>& choose);\nvoid CloudAutoCancel();\nstd::string CloudAutoEnd();\n\nstruct Profile {'),
+    ('struct Profile {', 'std::string CloudSaveDirectory(const std::string& title, const std::filesystem::path& dir,\n                               bool restore, const std::function<bool()>& game_stopped, const std::string& historical = {});\nstd::string CloudListVersions(const std::string& title);\nstd::string CloudAutoBegin(const std::string& title, const std::filesystem::path& dir, const std::function<int(const std::string&)>& choose);\nvoid CloudAutoCancel();\nbool CloudAutoHasSession();\nstd::string CloudAutoEnd();\n\nstruct Profile {'),
 ])
 if PLATFORM == "android":
     native = "src/android/app/src/main/jni/native.cpp"
@@ -518,8 +518,11 @@ else:
                             return choice;
                         });
                 });
-                if (!result.empty())
-                    QMessageBox::information(this, tr("NexDen Cloud Saves"), QString::fromStdString(result.substr(6)));
+                if (!result.empty()) {
+                    const auto message = result.starts_with("CANCEL: ") ? result.substr(8) :
+                        result.starts_with("WARN: ") ? result.substr(6) : result;
+                    QMessageBox::information(this, tr("NexDen Cloud Saves"), QString::fromStdString(message));
+                }
                 if (result.starts_with("CANCEL:"))
                     return;
             }
@@ -535,9 +538,11 @@ else:
         ('    emulation_running = false;\n\n    discord_rpc->Update();',
          '''    emulation_running = false;
 #ifdef ENABLE_WEB_SERVICE
-    const auto cloud_notice = RunNexDenCloudTask(this, [] { return WebService::NextendoApi::CloudAutoEnd(); });
-    if (!cloud_notice.empty())
-        QMessageBox::warning(this, tr("NexDen Cloud Saves"), QString::fromStdString(cloud_notice));
+    if (WebService::NextendoApi::CloudAutoHasSession()) {
+        const auto cloud_notice = RunNexDenCloudTask(this, [] { return WebService::NextendoApi::CloudAutoEnd(); });
+        if (!cloud_notice.empty())
+            QMessageBox::warning(this, tr("NexDen Cloud Saves"), QString::fromStdString(cloud_notice));
+    }
 #endif
 
     discord_rpc->Update();'''),
