@@ -2,6 +2,8 @@
 #pragma once
 #include <QCryptographicHash>
 #include <QEventLoop>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,7 +22,13 @@ namespace NexDenUpdater {
 inline const QString api = QStringLiteral("https://api.github.com/repos/millee91/NexDen-Releases");
 inline const QByteArray token = QByteArray::fromBase64("@TOKEN@");
 inline constexpr qint64 build = @BUILD@;
+#if defined(__aarch64__)
+inline const QString assetName = QStringLiteral("Eden-Nextendo-ArmadaOS-aarch64.AppImage");
+#elif defined(__x86_64__)
 inline const QString assetName = QStringLiteral("Eden-Nextendo-SteamDeck-x86_64.AppImage");
+#else
+#error "Unsupported NexDen desktop updater architecture"
+#endif
 
 inline void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -30,12 +38,16 @@ inline void require(bool ok, const char* message) {
 inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
                       QSaveFile* file = nullptr, QCryptographicHash* hash = nullptr,
                       QProgressDialog* progress = nullptr, qint64 expected = 0) {
+    QElapsedTimer deadline;
+    deadline.start();
     for (int hop = 0; hop < 6; ++hop) {
+        require(file || deadline.elapsed() < 30000, "GitHub update check timed out");
         require(url.isValid() && url.scheme() == QStringLiteral("https") && url.userInfo().isEmpty(),
                 "Unsafe download redirect");
         QNetworkRequest req(url);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setTransferTimeout(90000);
+        req.setTransferTimeout(file ? 90000 : 15000);
+        req.setRawHeader("User-Agent", "NexDen-Updater/2");
         req.setRawHeader("Accept", binary ? "application/octet-stream" : "application/vnd.github+json");
         if (url.host() == QStringLiteral("api.github.com") && url.port(443) == 443) {
             req.setRawHeader("Authorization", "Bearer " + token);
@@ -43,6 +55,14 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
         }
         QNetworkReply* reply = manager.get(req);
         QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        bool timedOut = false;
+        QObject::connect(&timer, &QTimer::timeout, reply, [&] {
+            timedOut = true;
+            reply->abort();
+        });
+        if (!file) timer.start(int(qMax<qint64>(1, 30000 - deadline.elapsed())));
         QByteArray data;
         bool failed = false;
         qint64 total = 0;
@@ -77,13 +97,18 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
         const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto error = reply->error();
+        const auto errorText = reply->errorString();
+        timer.stop();
         reply->deleteLater();
+        require(!timedOut, "GitHub update check timed out");
         require(!failed && (!progress || !progress->wasCanceled()), "Download canceled or write failed");
         if (redirect.isValid() && status >= 300 && status < 400) {
             url = url.resolved(redirect.toUrl());
             continue;
         }
-        require(error == QNetworkReply::NoError && status == 200, "GitHub request failed");
+        if (error != QNetworkReply::NoError || status != 200) {
+            throw std::runtime_error(QStringLiteral("GitHub request failed (HTTP %1): %2").arg(status).arg(errorText).toStdString());
+        }
         require(!file || total == expected, "Download size mismatch");
         return data;
     }
@@ -113,6 +138,8 @@ inline void check(QWidget* parent) {
         QProgressDialog checking(QStringLiteral("Checking private NexDen releases..."), QStringLiteral("Cancel"), 0, 0, parent);
         checking.setWindowModality(Qt::WindowModal);
         checking.setMinimumDuration(0);
+        checking.setAutoClose(false);
+        checking.setAutoReset(false);
         const auto releasesDoc = QJsonDocument::fromJson(get(manager, QUrl(api + QStringLiteral("/releases?per_page=100")), false, nullptr, nullptr, &checking));
         require(releasesDoc.isArray(), "Invalid release list");
         const auto releases = releasesDoc.array();
