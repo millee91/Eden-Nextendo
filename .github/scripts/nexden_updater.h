@@ -117,7 +117,7 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
         }
         require(!file || total == expected, "Download size mismatch");
         if (file) {
-            require(elfHeader.size() >= 20 && elfHeader.left(4) == QByteArray("\\x7f" "ELF", 4) &&
+            require(elfHeader.size() >= 20 && elfHeader.left(4) == QByteArray::fromHex("7f454c46") &&
                     static_cast<unsigned char>(elfHeader[4]) == 2 &&
                     static_cast<unsigned char>(elfHeader[5]) == 1 &&
                     (static_cast<unsigned char>(elfHeader[18]) | (static_cast<unsigned>(static_cast<unsigned char>(elfHeader[19])) << 8)) == elfMachine,
