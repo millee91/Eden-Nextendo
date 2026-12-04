@@ -105,7 +105,8 @@ jobs:
             fi
             gh release view "$combined" --json body --jq .body > "$RUNNER_TEMP/combined-notes.txt"
             if ! grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/combined-notes.txt"; then
+               ! grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/combined-notes.txt" ||
+               ! grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "publish=true" >> "$GITHUB_OUTPUT"
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
@@ -113,7 +114,7 @@ jobs:
               echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
               echo "android_legacy=false" >> "$GITHUB_OUTPUT"
               echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
-              echo "All-platform online compatibility refresh; publish only after all three builds succeed." >> "$GITHUB_STEP_SUMMARY"
+              echo "Compatibility and desktop controller refresh; publish only after all three builds succeed." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -754,6 +755,33 @@ jobs:
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
+      - name: Enable automatic handheld controller navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/settings.h")
+          s = p.read_text()
+          old = 'controller_applet_mode{linkage, AppletMode::HLE, "controller_applet_mode",'
+          new = 'controller_applet_mode{linkage, AppletMode::ConsoleMode, "controller_applet_mode",'
+          if s.count(old) == 1 and s.count(new) == 0:
+              s = s.replace(old, new)
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Controller assignment default changed upstream; review required")
+          assert 'controller_navigation{linkage, true, "controller_navigation",' in s
+          p.write_text(s)
+          p = Path("src/yuzu/util/controller_navigation.cpp")
+          s = p.read_text()
+          old = 'const auto& handheld_sticks = player1_controller->GetSticksValues();'
+          new = 'const auto& handheld_sticks = handheld_controller->GetSticksValues();'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Handheld navigation implementation changed upstream; review required")
+          PY
+          git diff --check
+          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
       - name: Default emulated airplane mode to off
         shell: bash
         run: |
@@ -1282,6 +1310,33 @@ jobs:
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
+      - name: Enable automatic handheld controller navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/settings.h")
+          s = p.read_text()
+          old = 'controller_applet_mode{linkage, AppletMode::HLE, "controller_applet_mode",'
+          new = 'controller_applet_mode{linkage, AppletMode::ConsoleMode, "controller_applet_mode",'
+          if s.count(old) == 1 and s.count(new) == 0:
+              s = s.replace(old, new)
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Controller assignment default changed upstream; review required")
+          assert 'controller_navigation{linkage, true, "controller_navigation",' in s
+          p.write_text(s)
+          p = Path("src/yuzu/util/controller_navigation.cpp")
+          s = p.read_text()
+          old = 'const auto& handheld_sticks = player1_controller->GetSticksValues();'
+          new = 'const auto& handheld_sticks = handheld_controller->GetSticksValues();'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Handheld navigation implementation changed upstream; review required")
+          PY
+          git diff --check
+          git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
       - name: Default emulated airplane mode to off
         shell: bash
         run: |
@@ -1786,6 +1841,7 @@ jobs:
 
           NexDen branding: ND v1
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
+          Desktop controls: Modern Console automatic assignment v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
@@ -1833,7 +1889,8 @@ jobs:
             if [ "$(cat "$RUNNER_TEMP/draft-status")" = false ]; then
               gh release view "$tag" --json body --jq .body > "$RUNNER_TEMP/old-release-notes.txt"
               if grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/old-release-notes.txt"; then
+                 grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/old-release-notes.txt" &&
+                 grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/old-release-notes.txt"; then
                 echo "::error::Existing fully refreshed release must not be overwritten"
                 exit 1
               fi
