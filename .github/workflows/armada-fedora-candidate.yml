@@ -6,6 +6,7 @@ on:
     paths: ['.github/workflows/armada-fedora-candidate.yml']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: armada-fedora-candidate
   cancel-in-progress: true
@@ -153,6 +154,7 @@ jobs:
       CCACHE_COMPILERCHECK: content
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       APPIMAGE_EXTRACT_AND_RUN: 1
+      RECOVER_COMPILED: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Recover Fedora candidate 4') && needs.discover.outputs.sha == '4ddefde5e1735304c7143d27d87f715709b88aa7' && needs.discover.outputs.channel == 'r3' }}
     steps:
       - name: Bootstrap Fedora native ARM64 environment
         shell: bash
@@ -385,7 +387,9 @@ jobs:
         run: |
           set -euo pipefail
           profile="$RUNNER_TEMP/eden.profdata"
-          curl -fsSL --retry 5 --retry-all-errors 'https://api.github.com/repos/Eden-CI/PGO/releases/latest' > "$RUNNER_TEMP/eden-pgo-release.json"
+          endpoint=latest
+          if [ "$RECOVER_COMPILED" = true ]; then endpoint=tags/v112126; fi
+          curl -fsSL --retry 5 --retry-all-errors "https://api.github.com/repos/Eden-CI/PGO/releases/$endpoint" > "$RUNNER_TEMP/eden-pgo-release.json"
           jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang", architecture:"aarch64", optimization:"PGO", flags:"-O3 -pipe -march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/armada-pgo.json"
           url="$(jq -er .url "$RUNNER_TEMP/armada-pgo.json")"
           [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
@@ -393,6 +397,13 @@ jobs:
           printf '%s  %s\n' "$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/armada-pgo.json")" "$profile" | sha256sum -c -
           llvm-profdata show "$profile" | tee "$RUNNER_TEMP/armada-pgo-profile.log"
           grep -E 'Total functions: [1-9][0-9]*' "$RUNNER_TEMP/armada-pgo-profile.log"
+          if [ "$RECOVER_COMPILED" = true ]; then
+            grep -Fx 'Total functions: 54909' "$RUNNER_TEMP/armada-pgo-profile.log"
+            grep -Fx 'Maximum function count: 141939349382' "$RUNNER_TEMP/armada-pgo-profile.log"
+            grep -Fx 'Total count: 4194300651716' "$RUNNER_TEMP/armada-pgo-profile.log"
+            jq '. + {compiled_run:47293630419, recovered_artifact:15822553805}' "$RUNNER_TEMP/armada-pgo.json" > "$RUNNER_TEMP/armada-pgo-recovered.json"
+            mv "$RUNNER_TEMP/armada-pgo-recovered.json" "$RUNNER_TEMP/armada-pgo.json"
+          fi
           printf 'int main() { return 0; }\n' > "$RUNNER_TEMP/pgo-probe.cpp"
           clang++ -O3 -fprofile-use="$profile" -Wno-profile-instr-unprofiled "$RUNNER_TEMP/pgo-probe.cpp" -o "$RUNNER_TEMP/pgo-probe"
           "$RUNNER_TEMP/pgo-probe"
@@ -408,12 +419,14 @@ jobs:
           restore-keys: |
             eden-armada-ccache-noble-fedora44-v1-
       - name: Restore Linux CPM sources
+        if: env.RECOVER_COMPILED != 'true'
         id: cpm
         uses: actions/cache/restore@v4
         with:
           path: .cache/cpm
           key: eden-armada-cpm-fedora44-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
       - name: Configure Linux ARM64
+        if: env.RECOVER_COMPILED != 'true'
         id: configure
         shell: bash
         run: |
@@ -436,11 +449,36 @@ jobs:
             -DUSE_CCACHE=OFF -DENABLE_LTO=ON -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
             2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
       - name: Compile Qt desktop emulator
+        if: env.RECOVER_COMPILED != 'true'
         shell: bash
         run: |
           set -o pipefail
           grep -F -- "-fprofile-use=$EDEN_PGO_PROFILE" build/build.ninja >/dev/null
           cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+      - name: Recover verified compiled executable from candidate 4
+        if: env.RECOVER_COMPILED == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/recovered-eden.zip"
+          curl -fL --retry 5 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o "$archive" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/15822553805/zip"
+          printf '%s  %s\n' 'c8190a5cc68e632400ab011619d3ea81620c77198aa1f8a31eebba67683db4b2' "$archive" | sha256sum -c -
+          mkdir -p build/bin
+          python3 - "$archive" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              files = [x for x in archive.infolist() if not x.is_dir()]
+              if len(files) != 1 or Path(files[0].filename).name != "eden":
+                  raise SystemExit("Unexpected compiled artifact structure")
+              Path("build/bin/eden").write_bytes(archive.read(files[0]))
+          PY
+          chmod 755 build/bin/eden
+          readelf -h build/bin/eden | grep -F AArch64
+          ldd build/bin/eden | tee "$RUNNER_TEMP/recovered-eden-dependencies.log"
+          ! grep -F 'not found' "$RUNNER_TEMP/recovered-eden-dependencies.log"
       - name: Stage and package AppImage
         shell: bash
         run: |
@@ -478,7 +516,7 @@ jobs:
           export PATH="$PWD:$PATH"
           cd "$GITHUB_WORKSPACE"
           # The Qt deployment plugin supports explicit extra platform plugins.
-          export EXTRA_PLATFORM_PLUGINS="$(find "$FEDORA_QT_PLUGINS/platforms" -maxdepth 1 -name '*wayland*.so' -printf '%f\n' | sort | sed 's/^lib//;s/\.so$//' | paste -sd ';' -)"
+          export EXTRA_PLATFORM_PLUGINS="$(find "$FEDORA_QT_PLUGINS/platforms" -maxdepth 1 -name '*wayland*.so' -printf '%f\n' | sort | paste -sd ';' -)"
           test -n "$EXTRA_PLATFORM_PLUGINS"
           linuxdeploy-aarch64.AppImage --appdir AppDir --executable AppDir/usr/bin/eden --desktop-file AppDir/eden-nextendo.desktop --icon-file AppDir/eden-nextendo.svg --plugin qt
           # Include native Wayland platform and shell plugins.
@@ -488,10 +526,14 @@ jobs:
               cp -a "$FEDORA_QT_PLUGINS/$category/." "AppDir/usr/plugins/$category/"
             fi
           done
-          for plugin in AppDir/usr/plugins/platforms/*wayland*.so; do
-            test -f "$plugin"
-            linuxdeploy-aarch64.AppImage --appdir AppDir --library "$plugin"
+          # Resolve dependencies from the original installed plugin files, including shell integrations.
+          for category in platforms wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
+            [ -d "$FEDORA_QT_PLUGINS/$category" ] || continue
+            while IFS= read -r -d '' plugin; do
+              linuxdeploy-aarch64.AppImage --appdir AppDir --library "$plugin"
+            done < <(find "$FEDORA_QT_PLUGINS/$category" -maxdepth 1 -type f -name '*.so' -print0)
           done
+          test -f AppDir/usr/plugins/platforms/libqwayland.so
           # Bundle the newest standard Linux/glibc Banners Turnip, not Android or OneUI.
           driver_dir="$GITHUB_WORKSPACE/AppDir/usr/share/nexden/turnip"
           mkdir -p "$driver_dir"
