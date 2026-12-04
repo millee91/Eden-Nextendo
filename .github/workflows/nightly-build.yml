@@ -1859,7 +1859,7 @@ jobs:
             gh release upload "$tag" release-output/update.json --clobber
           fi
           # Compare uploaded asset sizes and digests before making the draft visible.
-          gh api "repos/$GH_REPO/releases/tags/$tag" > "$RUNNER_TEMP/uploaded.json"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true)" > "$RUNNER_TEMP/uploaded.json"
           python3 - "$RUNNER_TEMP/uploaded.json" <<'PY'
           import hashlib, json, sys
           from pathlib import Path
