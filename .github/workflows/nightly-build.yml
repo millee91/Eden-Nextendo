@@ -10,8 +10,8 @@ permissions:
   contents: read
 concurrency:
   group: eden-nightly-build
-  # New code supersedes old builds; scheduled checks must not interrupt them.
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  # A release upload must never be interrupted by a newer commit.
+  cancel-in-progress: false
 jobs:
   discover:
     runs-on: ubuntu-latest
@@ -22,11 +22,9 @@ jobs:
       android: ${{ steps.select.outputs.android }}
       steamdeck: ${{ steps.select.outputs.steamdeck }}
       armada: ${{ steps.select.outputs.armada }}
-      armada_backfill: ${{ steps.select.outputs.armada_backfill }}
+      release_tag: ${{ steps.select.outputs.release_tag }}
       publish: ${{ steps.select.outputs.publish }}
       channel: ${{ steps.select.outputs.channel }}
-      android_legacy: ${{ steps.select.outputs.android_legacy }}
-      steamdeck_legacy: ${{ steps.select.outputs.steamdeck_legacy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +67,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
           GH_REPO: millee91/NexDen-Releases
-          RELEASE_METADATA_ONLY: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Clean release assets') }}
           NEXDEN_SIGNING_READY: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 != '' && secrets.NEXDEN_ANDROID_KEYSTORE_PASS != '' && secrets.NEXDEN_ANDROID_KEY_ALIAS != '' }}
         run: |
           set -euo pipefail
@@ -86,7 +83,6 @@ jobs:
           git merge-base --is-ancestor "$sha" upstream/master
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/published.txt"
           channel=r2
           if [ "$NEXDEN_SIGNING_READY" = true ]; then
             channel=r3
@@ -94,69 +90,27 @@ jobs:
             echo "::warning::NexDen in-app update channel requires dedicated Android signing secrets; retaining r2 builds."
           fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          combined="nightly-$tag-$channel"
-          if grep -Fxq "$combined" "$RUNNER_TEMP/published.txt"; then
-            gh release view "$combined" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/combined-assets.txt"
-            for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage SHA256SUMS.txt; do
-              grep -Fxq "$asset" "$RUNNER_TEMP/combined-assets.txt"
-            done
-            if [ "$channel" = r3 ]; then
-              grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
-            fi
-            gh release view "$combined" --json body --jq .body > "$RUNNER_TEMP/combined-notes.txt"
-            if ! grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Airplane mode: off on global and per-game config load v1' "$RUNNER_TEMP/combined-notes.txt"; then
-              echo "publish=true" >> "$GITHUB_OUTPUT"
-              echo "android=true" >> "$GITHUB_OUTPUT"
-              echo "steamdeck=true" >> "$GITHUB_OUTPUT"
-              echo "armada=true" >> "$GITHUB_OUTPUT"
-              echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
-              echo "android_legacy=false" >> "$GITHUB_OUTPUT"
-              echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
-              echo "Compatibility, controller and desktop updater refresh; publish only after all three builds succeed." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fq 'ArmadaOS build environment: Fedora 44' "$RUNNER_TEMP/combined-notes.txt"; then
-              echo "armada=true" >> "$GITHUB_OUTPUT"
-              echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
-              armada_backfill=true
-            else
-              echo "armada=false" >> "$GITHUB_OUTPUT"
-              echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
-              armada_backfill=false
-            fi
-            if [ "$armada_backfill" = true ]; then
-              echo "android=false" >> "$GITHUB_OUTPUT"
-              echo "steamdeck=false" >> "$GITHUB_OUTPUT"
-              echo "Only ArmadaOS requires a Fedora 44 refresh; retaining published Android and Steam Deck assets." >> "$GITHUB_STEP_SUMMARY"
-            elif [ "${{ github.event_name }}" != schedule ] && [ "$RELEASE_METADATA_ONLY" != true ]; then
-              echo "android=true" >> "$GITHUB_OUTPUT"
-              echo "steamdeck=true" >> "$GITHUB_OUTPUT"
-              echo "Existing Nightly release retained; building updated private artifacts." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "android=false" >> "$GITHUB_OUTPUT"
-              echo "steamdeck=false" >> "$GITHUB_OUTPUT"
-            fi
-            echo "android_legacy=false" >> "$GITHUB_OUTPUT"
-            echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
+          # One immutable release per upstream Nightly + NexDen source revision.
+          # The numeric run ID retains the original updater-compatible tag format.
+          release_tag="nightly-v${GITHUB_RUN_ID}.$short-$channel"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | {tag_name,body,assets:[.assets[] | select(.state == "uploaded") | .name]}' > "$RUNNER_TEMP/published.jsonl"
+          existing="$(jq -sr --arg source "Official Eden Nightly: $tag" --arg revision "NexDen source revision: $GITHUB_SHA" --arg channel "$channel" '
+            map(select((.tag_name | endswith("-" + $channel)) and
+              ((.body // "" | split("\n")) | index($source) != null) and
+              ((.body // "" | split("\n")) | index($revision) != null) and
+              ((["Eden-Nextendo-Android-arm64.apk","Eden-Nextendo-SteamDeck-x86_64.AppImage","Eden-Nextendo-ArmadaOS-aarch64.AppImage","SHA256SUMS.txt"] - .assets) | length == 0) and
+              ($channel != "r3" or (.assets | index("update.json") != null)))) |
+            first | .tag_name // empty' "$RUNNER_TEMP/published.jsonl")"
+          if [ -n "$existing" ]; then
+            build=false
+            echo "Already published: $existing" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "armada=true" >> "$GITHUB_OUTPUT"
-            echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
-            for platform in android steamdeck; do
-              if false; then # Old unbranded platform assets must not be reused
-                echo "$platform=false" >> "$GITHUB_OUTPUT"
-                echo "${platform}_legacy=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "$platform=true" >> "$GITHUB_OUTPUT"
-                echo "${platform}_legacy=false" >> "$GITHUB_OUTPUT"
-              fi
-            done
+            build=true
           fi
+          for output in publish android steamdeck armada; do
+            echo "$output=$build" >> "$GITHUB_OUTPUT"
+          done
           echo "Official Nightly $tag ($sha)" >> "$GITHUB_STEP_SUMMARY"
   compile:
     needs: discover
@@ -1427,7 +1381,6 @@ jobs:
           set -euo pipefail
           echo "::add-mask::$(printf %s "$NEXDEN_READ_TOKEN" | base64 -w0)"
           python3 nextendo-ci-config/.github/scripts/install-nexden-updater.py desktop
-          sed -i 's/Eden-Nextendo-SteamDeck-x86_64.AppImage/Eden-Nextendo-ArmadaOS-aarch64.AppImage/g' src/yuzu/nexden_updater.h
           grep -F 'Eden-Nextendo-ArmadaOS-aarch64.AppImage' src/yuzu/nexden_updater.h >/dev/null
           rm -rf nextendo-ci-config
       - name: Install Fedora 44 native build and runtime libraries
@@ -1780,7 +1733,7 @@ jobs:
   release_combined:
     name: Publish one private Nightly with all three platforms
     needs: [discover, compile, build, armada]
-    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.publish == 'true' && (needs.compile.result == 'success' || needs.discover.outputs.android_legacy == 'true') && (needs.build.result == 'success' || needs.discover.outputs.steamdeck_legacy == 'true') && needs.armada.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.publish == 'true' && needs.compile.result == 'success' && needs.build.result == 'success' && needs.armada.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1789,8 +1742,7 @@ jobs:
       SOURCE_SHA: ${{ needs.discover.outputs.sha }}
       NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
       RELEASE_CHANNEL: ${{ needs.discover.outputs.channel }}
-      ANDROID_LEGACY: ${{ needs.discover.outputs.android_legacy }}
-      STEAMDECK_LEGACY: ${{ needs.discover.outputs.steamdeck_legacy }}
+      RELEASE_TAG: ${{ needs.discover.outputs.release_tag }}
     steps:
       - uses: actions/download-artifact@v4
         if: ${{ needs.compile.result == 'success' }}
@@ -1806,26 +1758,6 @@ jobs:
         with:
           name: Eden-Nextendo-ArmadaOS-aarch64
           path: release-input/armada
-      - name: Reuse existing platform releases without rebuilding
-        if: ${{ needs.discover.outputs.android_legacy == 'true' || needs.discover.outputs.steamdeck_legacy == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          if [ "$ANDROID_LEGACY" = true ]; then
-            mkdir -p release-input/android
-            gh release download "nightly-$NIGHTLY_TAG-r2-android" --dir release-input/android --pattern 'Eden-Nextendo-Android-arm64.apk' --pattern 'SHA256SUMS.txt' --pattern 'gpu-drivers.json'
-            (cd release-input/android && sha256sum -c SHA256SUMS.txt)
-            mv release-input/android/Eden-Nextendo-Android-arm64.apk release-input/android/app-mainline-relWithDebInfo.apk
-            mv release-input/android/SHA256SUMS.txt release-input/android/apk-sha256.txt
-          fi
-          if [ "$STEAMDECK_LEGACY" = true ]; then
-            mkdir -p release-input/steamdeck
-            gh release download "nightly-$NIGHTLY_TAG-r2-steamdeck" --dir release-input/steamdeck --pattern 'Eden-Nextendo-SteamDeck-x86_64.AppImage' --pattern 'SHA256SUMS.txt'
-            (cd release-input/steamdeck && sha256sum -c SHA256SUMS.txt)
-          fi
       - name: Verify and assemble all three platforms
         shell: bash
         run: |
@@ -1857,8 +1789,10 @@ jobs:
           for line in (root / "SHA256SUMS.txt").read_text().splitlines():
               digest, name = line.split()
               hashes[name] = digest
-          manifest = {"tag": "nightly-" + os.environ["NIGHTLY_TAG"] + "-r3",
-                      "build": int(os.environ["GITHUB_RUN_NUMBER"]), "sha256": hashes}
+          manifest = {"tag": os.environ["RELEASE_TAG"],
+                      "build": int(os.environ["GITHUB_RUN_NUMBER"]),
+                      "platform_builds": {name: int(os.environ["GITHUB_RUN_NUMBER"]) for name in hashes},
+                      "sha256": hashes}
           (root / "update.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
           fi
@@ -1882,6 +1816,8 @@ jobs:
           Nextendo account sign-in is required for online features. Server-side game, version and account support applies. All three platforms restore DEN2 compatibility for sessions identified as Nextendo game redirects (encrypted, but remote identity is not authenticated in those sessions). Nextendo account/API HTTPS verification remains unchanged. Physical-device compatibility and live matchmaking are not universally verified.
 
           Official Eden Nightly: $NIGHTLY_TAG
+          NexDen source revision: $GITHUB_SHA
+          Release policy: immutable complete three-platform build
           Upstream source: $SOURCE_SHA
           Android port: 9eb8db12434985d16a75a249bd318bd7b26935a3
           Steam Deck port: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
@@ -1912,20 +1848,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          tag="nightly-$NIGHTLY_TAG-$RELEASE_CHANNEL"
+          tag="$RELEASE_TAG"
           if gh release view "$tag" --json isDraft --jq .isDraft > "$RUNNER_TEMP/draft-status"; then
-            if [ "$(cat "$RUNNER_TEMP/draft-status")" = false ]; then
-              gh release view "$tag" --json body --jq .body > "$RUNNER_TEMP/old-release-notes.txt"
-              if grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Airplane mode: off on global and per-game config load v1' "$RUNNER_TEMP/old-release-notes.txt"; then
-                echo "::error::Existing fully refreshed release must not be overwritten"
-                exit 1
-              fi
-              echo "Refreshing existing release after verifying all three builds."
-            fi
+            test "$(cat "$RUNNER_TEMP/draft-status")" = true || { echo "::error::Published releases are immutable"; exit 1; }
           else
             gh release create "$tag" --target main --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft --prerelease --latest=false
           fi
@@ -1933,167 +1858,19 @@ jobs:
           if [ "$RELEASE_CHANNEL" = r3 ]; then
             gh release upload "$tag" release-output/update.json --clobber
           fi
+          # Compare uploaded asset sizes and digests before making the draft visible.
+          gh api "repos/$GH_REPO/releases/tags/$tag" > "$RUNNER_TEMP/uploaded.json"
+          python3 - "$RUNNER_TEMP/uploaded.json" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          files = {p.name: p for p in Path("release-output").iterdir() if p.is_file()}
+          assets = {a["name"]: a for a in json.loads(Path(sys.argv[1]).read_text())["assets"]}
+          assert files.keys() == assets.keys(), (files.keys(), assets.keys())
+          for name, path in files.items():
+              a = assets[name]
+              assert a["size"] == path.stat().st_size, name
+              if a.get("digest"):
+                  with path.open("rb") as f:
+                      assert a["digest"] == "sha256:" + hashlib.file_digest(f, "sha256").hexdigest(), name
+          PY
           gh release edit "$tag" --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft=false --prerelease --latest=false
-
-  release_armada_backfill:
-    name: Add ArmadaOS to the existing private Nightly
-    needs: [discover, armada]
-    if: ${{ needs.discover.outputs.armada_backfill == 'true' && needs.armada.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      GH_REPO: millee91/NexDen-Releases
-      NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.discover.outputs.channel }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Eden-Nextendo-ArmadaOS-aarch64
-          path: armada
-      - name: Verify and append only ArmadaOS assets to existing release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          tag="nightly-$NIGHTLY_TAG-$RELEASE_CHANNEL"
-          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
-          (cd armada && sha256sum -c SHA256SUMS.txt)
-          mkdir -p existing
-          gh release download "$tag" --dir existing --pattern SHA256SUMS.txt
-          gh release view "$tag" --json body --jq .body > existing/notes.md
-          sed -i '/  Eden-Nextendo-ArmadaOS-aarch64.AppImage$/d; /  armada-gpu-driver.json$/d; /  armada-pgo.json$/d' existing/SHA256SUMS.txt
-          grep -E "  Eden-Nextendo-ArmadaOS-aarch64[.]AppImage$" armada/SHA256SUMS.txt >> existing/SHA256SUMS.txt
-          if [ "$RELEASE_CHANNEL" = r3 ]; then
-            gh release download "$tag" --dir existing --pattern update.json
-            python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          path = Path("existing/update.json")
-          data = json.loads(path.read_text())
-          data["build"] = max(int(data["build"]), int(os.environ["GITHUB_RUN_NUMBER"]))
-          for name in ("gpu-drivers.json", "armada-gpu-driver.json", "armada-pgo.json"):
-              data["sha256"].pop(name, None)
-          for line in Path("armada/SHA256SUMS.txt").read_text().splitlines():
-              digest, name = line.split()
-              if name == "Eden-Nextendo-ArmadaOS-aarch64.AppImage":
-                  data["sha256"][name] = digest
-          path.write_text(json.dumps(data, indent=2) + "\n")
-          PY
-          fi
-          if ! grep -Fq 'Eden-Nextendo-ArmadaOS-aarch64.AppImage' existing/notes.md; then
-            printf '\nArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver). Driver credits: https://github.com/The412Banner/Banners-Turnip\n' >> existing/notes.md
-          fi
-          if ! grep -Fq "official Eden PGO profile" existing/notes.md; then
-            printf '\nArmadaOS uses the official Eden PGO profile (%s), compiled natively for ARM64. See the build provenance below.\n' "$(jq -r .tag armada/armada-pgo.json)" >> existing/notes.md
-          fi
-          python3 - <<'PY'
-          import json, re
-          from pathlib import Path
-          path = Path("existing/notes.md")
-          notes = path.read_text()
-          notes = re.sub(r"(?m)^- ArmadaOS ARM64:.*$", "- ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).", notes)
-          if "ArmadaOS build environment: Fedora 44" not in notes:
-              notes += "\nArmadaOS build environment: Fedora 44\n"
-          for name in ("armada-gpu-driver.json", "armada-pgo.json"):
-              marker = f"<details><summary>{name} — build provenance</summary>"
-              notes = re.sub(re.escape(marker) + r".*?</details>", "", notes, flags=re.S)
-              data = json.loads((Path("armada") / name).read_text())
-              notes += "\n" + marker + "\n\n```json\n" + json.dumps(data, indent=2) + "\n```\n\n</details>\n"
-          path.write_text(notes)
-          PY
-          gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage --clobber
-          gh release upload "$tag" existing/SHA256SUMS.txt --clobber
-          if [ "$RELEASE_CHANNEL" = r3 ]; then
-            gh release upload "$tag" existing/update.json --clobber
-          fi
-          gh release edit "$tag" --notes-file existing/notes.md
-
-  tidy_release_metadata:
-    name: Normalize private release titles and metadata
-    needs: [discover, release_combined, release_armada_backfill]
-    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && (needs.release_combined.result == 'success' || needs.release_combined.result == 'skipped') && (needs.release_armada_backfill.result == 'success' || needs.release_armada_backfill.result == 'skipped') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      GH_REPO: millee91/NexDen-Releases
-      GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
-    steps:
-      - name: Preserve metadata, checksums and updater; remove redundant JSON assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
-          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^nightly-v[0-9]+[.][0-9a-f]{10}-r[23]$"))) | .tag_name' > "$RUNNER_TEMP/tags.txt"
-          while IFS= read -r tag; do
-            gh release view "$tag" --json assets,body,name,publishedAt > "$RUNNER_TEMP/release.json"
-            published="$(jq -er .publishedAt "$RUNNER_TEMP/release.json")"
-            title="nexden$(TZ=Europe/Stockholm date -d "$published" +%Y%m%d)"
-            if [ "$(jq -r .name "$RUNNER_TEMP/release.json")" != "$title" ]; then
-              gh release edit "$tag" --title "$title"
-              echo "Renamed $tag to $title" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            dir="$(mktemp -d)"
-            jq -r .body "$RUNNER_TEMP/release.json" > "$dir/notes.md"
-            changed=()
-            for name in gpu-drivers.json armada-gpu-driver.json armada-pgo.json; do
-              if jq -e --arg n "$name" '.assets | any(.name == $n)' "$RUNNER_TEMP/release.json" >/dev/null; then
-                gh release download "$tag" --dir "$dir" --pattern "$name"
-                jq -e 'type == "object" or type == "array"' "$dir/$name" >/dev/null
-                if ! grep -Fq "<summary>$name — build provenance</summary>" "$dir/notes.md"; then
-                  printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$name" >> "$dir/notes.md"
-                  jq . "$dir/$name" >> "$dir/notes.md"
-                  printf '```\n\n</details>\n' >> "$dir/notes.md"
-                fi
-                changed+=("$name")
-              fi
-            done
-            if [ "${#changed[@]}" -eq 0 ]; then rm -rf "$dir"; continue; fi
-            gh release download "$tag" --dir "$dir" --pattern SHA256SUMS.txt
-            if [[ "$tag" == *-r3 ]]; then
-              gh release download "$tag" --dir "$dir" --pattern update.json
-            fi
-            python3 - "$dir" "$tag" "$RUNNER_TEMP/release.json" <<'PY'
-          import json, re, sys, hashlib
-          from pathlib import Path
-          root, tag, release = Path(sys.argv[1]), sys.argv[2], json.loads(Path(sys.argv[3]).read_text())
-          metadata = {"gpu-drivers.json", "armada-gpu-driver.json", "armada-pgo.json"}
-          sums = root / "SHA256SUMS.txt"
-          original = sums.read_text()
-          hashes = dict((name, digest) for digest, name in (line.split() for line in original.splitlines() if line.strip()))
-          assets = {x["name"]: x for x in release["assets"]}
-          installers = {n for n in assets if n.endswith((".apk", ".AppImage"))}
-          assert installers and installers <= hashes.keys()
-          for n in installers:
-              assert re.fullmatch(r"[a-f0-9]{64}", hashes[n])
-              digest = assets[n].get("digest")
-              if digest:
-                  assert digest == "sha256:" + hashes[n], n
-          for n in metadata:
-              if (root / n).exists() and n in hashes:
-                  assert hashlib.sha256((root / n).read_bytes()).hexdigest() == hashes[n], n
-          sums.write_text("".join(f"{h}  {n}\n" for n,h in hashes.items() if n not in metadata))
-          # Never rewrite existing update.json: deployed apps read binary hashes only.
-          # Its build number and binary hashes must remain valid during this metadata migration.
-          manifest = root / "update.json"
-          if manifest.exists():
-              data = json.loads(manifest.read_text())
-              assert data["tag"] == tag and int(data["build"]) > 0
-              assert all(data["sha256"].get(n) == hashes[n] for n in installers)
-          notes = root / "notes.md"
-          body = notes.read_text()
-          body = "\n".join(line for line in body.splitlines() if not any(line.startswith("- " + n + ":") for n in metadata)) + "\n"
-          notes.write_text(body)
-          PY
-            gh release edit "$tag" --notes-file "$dir/notes.md"
-            gh release upload "$tag" "$dir/SHA256SUMS.txt" --clobber
-            for name in "${changed[@]}"; do
-              gh release delete-asset "$tag" "$name" --yes
-            done
-            gh release view "$tag" --json assets --jq '.assets[].name'
-            echo "Cleaned $tag; installers and update.json unchanged." >> "$GITHUB_STEP_SUMMARY"
-            rm -rf "$dir"
-          done < "$RUNNER_TEMP/tags.txt"
