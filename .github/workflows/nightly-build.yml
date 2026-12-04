@@ -107,7 +107,8 @@ jobs:
             if ! grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/combined-notes.txt" ||
                ! grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/combined-notes.txt" ||
                ! grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/combined-notes.txt"; then
+               ! grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/combined-notes.txt" ||
+               ! grep -Fxq 'Airplane mode: off on global and per-game config load v1' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "publish=true" >> "$GITHUB_OUTPUT"
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
@@ -345,7 +346,7 @@ jobs:
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
-      - name: Default emulated airplane mode to off
+      - name: Keep emulated airplane mode off when loading configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -359,6 +360,14 @@ jobs:
               p.write_text(s.replace(old, new))
           elif s.count(old) != 0 or s.count(new) != 1:
               raise SystemExit("Airplane mode setting changed upstream; review default")
+          p = Path("src/frontend_common/config.cpp")
+          s = p.read_text()
+          old = '    if (global || !use_global) {\n        const bool is_default = ReadBooleanSetting'
+          new = '    if (global || !use_global) {\n        // NexDen starts online even when an older config saved airplane mode on.\n        if (setting == &Settings::values.airplane_mode) {\n            setting->LoadString("false");\n            return;\n        }\n        const bool is_default = ReadBooleanSetting'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode config loader changed upstream; review required")
           PY
           git diff --check
       - name: Set Android display name without changing package ID
@@ -783,7 +792,7 @@ jobs:
           PY
           git diff --check
           git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
-      - name: Default emulated airplane mode to off
+      - name: Keep emulated airplane mode off when loading configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -797,6 +806,14 @@ jobs:
               p.write_text(s.replace(old, new))
           elif s.count(old) != 0 or s.count(new) != 1:
               raise SystemExit("Airplane mode setting changed upstream; review default")
+          p = Path("src/frontend_common/config.cpp")
+          s = p.read_text()
+          old = '    if (global || !use_global) {\n        const bool is_default = ReadBooleanSetting'
+          new = '    if (global || !use_global) {\n        // NexDen starts online even when an older config saved airplane mode on.\n        if (setting == &Settings::values.airplane_mode) {\n            setting->LoadString("false");\n            return;\n        }\n        const bool is_default = ReadBooleanSetting'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode config loader changed upstream; review required")
           PY
           git diff --check
       - name: Apply portable Linux logging fixes
@@ -1338,7 +1355,7 @@ jobs:
           PY
           git diff --check
           git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp
-      - name: Default emulated airplane mode to off
+      - name: Keep emulated airplane mode off when loading configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -1352,6 +1369,14 @@ jobs:
               p.write_text(s.replace(old, new))
           elif s.count(old) != 0 or s.count(new) != 1:
               raise SystemExit("Airplane mode setting changed upstream; review default")
+          p = Path("src/frontend_common/config.cpp")
+          s = p.read_text()
+          old = '    if (global || !use_global) {\n        const bool is_default = ReadBooleanSetting'
+          new = '    if (global || !use_global) {\n        // NexDen starts online even when an older config saved airplane mode on.\n        if (setting == &Settings::values.airplane_mode) {\n            setting->LoadString("false");\n            return;\n        }\n        const bool is_default = ReadBooleanSetting'
+          if s.count(old) == 1 and s.count(new) == 0:
+              p.write_text(s.replace(old, new))
+          elif s.count(old) != 0 or s.count(new) != 1:
+              raise SystemExit("Airplane mode config loader changed upstream; review required")
           PY
           git diff --check
       - name: Apply portable Linux logging fixes
@@ -1844,6 +1869,7 @@ jobs:
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
           Desktop controls: Modern Console automatic assignment v1
           Desktop updater: architecture-aware v2
+          Airplane mode: off on global and per-game config load v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
@@ -1893,7 +1919,8 @@ jobs:
               if grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/old-release-notes.txt" &&
                  grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/old-release-notes.txt" &&
                  grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/old-release-notes.txt"; then
+                 grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/old-release-notes.txt" &&
+                 grep -Fxq 'Airplane mode: off on global and per-game config load v1' "$RUNNER_TEMP/old-release-notes.txt"; then
                 echo "::error::Existing fully refreshed release must not be overwritten"
                 exit 1
               fi
