@@ -23,6 +23,7 @@ jobs:
       steamdeck: ${{ steps.select.outputs.steamdeck }}
       armada: ${{ steps.select.outputs.armada }}
       armada_backfill: ${{ steps.select.outputs.armada_backfill }}
+      android_hotfix: ${{ steps.select.outputs.android_hotfix }}
       publish: ${{ steps.select.outputs.publish }}
       channel: ${{ steps.select.outputs.channel }}
       android_legacy: ${{ steps.select.outputs.android_legacy }}
@@ -95,6 +96,7 @@ jobs:
           fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           combined="nightly-$tag-$channel"
+          echo "android_hotfix=false" >> "$GITHUB_OUTPUT"
           if grep -Fxq "$combined" "$RUNNER_TEMP/published.txt"; then
             gh release view "$combined" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/combined-assets.txt"
             for asset in Eden-Nextendo-Android-arm64.apk Eden-Nextendo-SteamDeck-x86_64.AppImage SHA256SUMS.txt; do
@@ -116,6 +118,19 @@ jobs:
               exit 0
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
+            if grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" &&
+               grep -Fq 'ArmadaOS build environment: Fedora 44' "$RUNNER_TEMP/combined-notes.txt" &&
+               ! grep -Fxq 'Android game TLS: DEN2 redirect compatibility v1' "$RUNNER_TEMP/combined-notes.txt"; then
+              echo "android_hotfix=true" >> "$GITHUB_OUTPUT"
+              echo "android=true" >> "$GITHUB_OUTPUT"
+              echo "steamdeck=false" >> "$GITHUB_OUTPUT"
+              echo "armada=false" >> "$GITHUB_OUTPUT"
+              echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
+              echo "android_legacy=false" >> "$GITHUB_OUTPUT"
+              echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
+              echo "Android-only online compatibility hotfix; retain both Linux assets." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fq 'ArmadaOS build environment: Fedora 44' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "armada=true" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
@@ -298,26 +313,29 @@ jobs:
               raise SystemExit("Desktop About screen changed; review attribution integration")
           p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
           PY
-      - name: Enforce authenticated game TLS
+      - name: Preserve reviewed Android DEN2 redirected-game TLS compatibility
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
           p = Path("src/core/hle/service/ssl/ssl_backend_openssl.cpp")
-          s = p.read_text()
-          start = s.index("            // Match DEN2:")
-          end = s.index("        }", start)
-          s = s[:start] + """            const char* host = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
-                      if (!host || !*host || SSL_set1_host(ssl, host) != 1) {
-                          return ResultInternalError;
-                      }
-                      skip_cert_verification = false;
-                      SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
-          """ + s[end:]
-          s = s.replace("gets recovered SNI, ALPN and DEN2-compatible TLS without server authentication.", "gets recovered SNI, ALPN and authenticated TLS.")
-          s = s.replace("        // This is an explicitly accepted risk for private experimental game transport only.\n", "")
-          p.write_text(s)
+          source = p.read_text()
+          # Revert the workflow-only forced verification regression, not account/API TLS.
+          start = source.index("    Result DoHandshake(")
+          end = source.index("    Result Read(", start)
+          handshake = source[start:end]
+          marker = "            // Match DEN2:"
+          expected = "            skip_cert_verification = true;\n            SSL_set_verify(ssl, SSL_VERIFY_NONE, nullptr);"
+          if handshake.count(marker) != 1 or handshake.count(expected) != 1:
+              raise SystemExit("Reviewed Android redirect compatibility changed upstream")
+          if "Service::Sockets::GetLastHostForIp(ip_str)" not in handshake or "        if (redirected) {" not in handshake:
+              raise SystemExit("Reviewed redirect guard missing")
+          if handshake.index(expected) < handshake.index("        if (redirected) {"):
+              raise SystemExit("TLS exception must stay scoped to redirected game transport")
+          if "SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr)" not in source:
+              raise SystemExit("Default SSL peer verification missing")
+          print("Android game redirect compatibility retained; account/API TLS unchanged")
           PY
           git diff --check
       - name: Default emulated airplane mode to off
@@ -1674,6 +1692,7 @@ jobs:
           Private experimental NexDen Nightly (Eden fork). Choose your platform in Assets:
 
           NexDen branding: ND v1
+          Android game TLS: DEN2 redirect compatibility v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
@@ -1683,7 +1702,7 @@ jobs:
 
           NexDen Cloud automatic sync is opt-in. Enable Cloud Saves in the Nextendo menu; local/cloud conflicts are resolved before launch. The default local account profile is supported. Game exit uploads changes with revision checks.
 
-          Nextendo account sign-in is required for online features. Server-side game, version and account support applies. Redirected game TLS requires certificate and hostname verification. Physical-device compatibility and live matchmaking are not universally verified.
+          Nextendo account sign-in is required for online features. Server-side game, version and account support applies. Android restores DEN2 compatibility for redirected game TLS (encrypted, but server identity is not verified for those redirected sessions); Nextendo account/API HTTPS verification remains unchanged. Linux game TLS remains unchanged. Physical-device compatibility and live matchmaking are not universally verified.
 
           Official Eden Nightly: $NIGHTLY_TAG
           Upstream source: $SOURCE_SHA
@@ -1734,6 +1753,110 @@ jobs:
             gh release upload "$tag" release-output/update.json --clobber
           fi
           gh release edit "$tag" --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft=false --prerelease --latest=false
+
+  release_android_hotfix:
+    name: Publish only corrected Android APK in existing private Nightly
+    needs: [discover, compile]
+    if: ${{ needs.discover.outputs.android_hotfix == 'true' && needs.compile.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_REPO: millee91/NexDen-Releases
+      NIGHTLY_TAG: ${{ needs.discover.outputs.tag }}
+      RELEASE_CHANNEL: ${{ needs.discover.outputs.channel }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Eden-Nextendo-All-Titles-Online-arm64
+          path: android
+      - name: Verify APK, preserve Linux assets and refresh updater metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          tag="nightly-$NIGHTLY_TAG-$RELEASE_CHANNEL"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
+          mkdir -p existing output
+          gh release view "$tag" --json body --jq .body > existing/notes.md
+          if grep -Fxq 'Android game TLS: DEN2 redirect compatibility v1' existing/notes.md; then
+            echo "Android fix already published."
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$tag" > existing/release.json
+          gh release download "$tag" --dir existing --pattern SHA256SUMS.txt
+          if [ "$RELEASE_CHANNEL" = r3 ]; then
+            gh release download "$tag" --dir existing --pattern update.json
+          fi
+          mapfile -t apks < <(find android -type f -name app-mainline-relWithDebInfo.apk)
+          mapfile -t sums < <(find android -type f -name apk-sha256.txt)
+          mapfile -t drivers < <(find android -type f -name gpu-drivers.json)
+          test "${#apks[@]}" -eq 1
+          test "${#sums[@]}" -eq 1
+          test "${#drivers[@]}" -eq 1
+          test "$(sha256sum "${apks[0]}" | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "${sums[0]}")"
+          cp "${apks[0]}" output/Eden-Nextendo-Android-arm64.apk
+          cp "${drivers[0]}" existing/gpu-drivers.json
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          root = Path("existing")
+          out = Path("output")
+          name = "Eden-Nextendo-Android-arm64.apk"
+          linux = {"Eden-Nextendo-SteamDeck-x86_64.AppImage", "Eden-Nextendo-ArmadaOS-aarch64.AppImage"}
+          assets = {x["name"]: x for x in json.loads((root / "release.json").read_text())["assets"]}
+          hashes = {}
+          for line in (root / "SHA256SUMS.txt").read_text().splitlines():
+              digest, filename = line.split()
+              assert re.fullmatch(r"[a-f0-9]{64}", digest)
+              assert filename not in hashes
+              hashes[filename] = digest
+          assert set(hashes) == linux | {name}, hashes.keys()
+          for filename in hashes:
+              assert assets[filename]["digest"] == "sha256:" + hashes[filename], filename
+          new_digest = hashlib.sha256((out / name).read_bytes()).hexdigest()
+          previous = hashes.copy()
+          hashes[name] = new_digest
+          (out / "SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n,h in hashes.items()))
+          if os.environ["RELEASE_CHANNEL"] == "r3":
+              manifest = json.loads((root / "update.json").read_text())
+              assert manifest["tag"] == "nightly-" + os.environ["NIGHTLY_TAG"] + "-r3"
+              assert all(manifest["sha256"][n] == previous[n] for n in previous)
+              build = int(os.environ["GITHUB_RUN_NUMBER"])
+              assert build > int(manifest["build"]), "Update build must advance"
+              manifest["build"] = build
+              manifest["sha256"][name] = new_digest
+              (out / "update.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          notes = (root / "notes.md").read_text()
+          notes = notes.replace("Redirected game TLS requires certificate and hostname verification.", "Android restores DEN2 compatibility for redirected game TLS (encrypted, but server identity is not verified for those redirected sessions); Nextendo account/API HTTPS verification remains unchanged. Linux game TLS remains unchanged.")
+          marker = "<details><summary>gpu-drivers.json — build provenance</summary>"
+          notes = re.sub(re.escape(marker) + r".*?</details>", "", notes, flags=re.S)
+          drivers = json.loads((root / "gpu-drivers.json").read_text())
+          notes = re.sub(r"Bundled Android GPU drivers:\n(?:- [^\n]*\n)+", "Bundled Android GPU drivers:\n" + "".join(f'- [{d["repository"]} — {d["tag"]}]({d["source_url"]}) ({d["channel"]}; source commit: {d["source_commit"]})\n' for d in drivers), notes)
+          notes += "\n" + marker + "\n\n```json\n" + json.dumps(drivers, indent=2) + "\n```\n\n</details>\n"
+          notes += "\nAndroid game TLS: DEN2 redirect compatibility v1\n"
+          notes += f"Android hotfix build: https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}\n"
+          (out / "notes.md").write_text(notes)
+          PY
+          gh release upload "$tag" output/Eden-Nextendo-Android-arm64.apk output/SHA256SUMS.txt --clobber
+          if [ "$RELEASE_CHANNEL" = r3 ]; then
+            gh release upload "$tag" output/update.json --clobber
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$tag" > existing/after.json
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          old = {a["name"]: a for a in json.loads(Path("existing/release.json").read_text())["assets"]}
+          new = {a["name"]: a for a in json.loads(Path("existing/after.json").read_text())["assets"]}
+          for name in ("Eden-Nextendo-SteamDeck-x86_64.AppImage", "Eden-Nextendo-ArmadaOS-aarch64.AppImage"):
+              assert old[name]["id"] == new[name]["id"] and old[name]["digest"] == new[name]["digest"], name
+          for p in Path("output").iterdir():
+              if p.name != "notes.md":
+                  assert new[p.name]["digest"] == "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest(), p.name
+          PY
+          gh release edit "$tag" --notes-file output/notes.md
 
   release_armada_backfill:
     name: Add ArmadaOS to the existing private Nightly
@@ -1813,8 +1936,8 @@ jobs:
 
   tidy_release_metadata:
     name: Normalize private release titles and metadata
-    needs: [discover, release_combined, release_armada_backfill]
-    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && (needs.release_combined.result == 'success' || needs.release_combined.result == 'skipped') && (needs.release_armada_backfill.result == 'success' || needs.release_armada_backfill.result == 'skipped') }}
+    needs: [discover, release_combined, release_armada_backfill, release_android_hotfix]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && (needs.release_combined.result == 'success' || needs.release_combined.result == 'skipped') && (needs.release_armada_backfill.result == 'success' || needs.release_armada_backfill.result == 'skipped') && (needs.release_android_hotfix.result == 'success' || needs.release_android_hotfix.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
