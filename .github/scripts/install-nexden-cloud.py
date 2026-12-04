@@ -33,7 +33,7 @@ edit(api, [
 ])
 edit("src/web_service/nextendo_api.h", [
     ('#include <functional>\n', '#include <functional>\n#include <filesystem>\n'),
-    ('struct Profile {', 'std::string CloudSaveDirectory(const std::string& title, const std::filesystem::path& dir,\n                               bool restore, const std::function<bool()>& game_stopped);\nstd::string CloudAutoBegin(const std::string& title, const std::filesystem::path& dir, const std::function<int(const std::string&)>& choose);\nvoid CloudAutoCancel();\nstd::string CloudAutoEnd();\n\nstruct Profile {'),
+    ('struct Profile {', 'std::string CloudSaveDirectory(const std::string& title, const std::filesystem::path& dir,\n                               bool restore, const std::function<bool()>& game_stopped, const std::string& historical = {});\nstd::string CloudListVersions(const std::string& title);\nstd::string CloudAutoBegin(const std::string& title, const std::filesystem::path& dir, const std::function<int(const std::string&)>& choose);\nvoid CloudAutoCancel();\nstd::string CloudAutoEnd();\n\nstruct Profile {'),
 ])
 if PLATFORM == "android":
     native = "src/android/app/src/main/jni/native.cpp"
@@ -41,27 +41,42 @@ if PLATFORM == "android":
         ('jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject jobj,',
          '''jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_nexdenCloudSave(JNIEnv* env, jobject jobj,
                                                                   jstring jprogramId, jstring jdir,
-                                                                  jboolean restore) {
+                                                                  jboolean restore, jstring jrevision) {
 #ifdef ENABLE_WEB_SERVICE
     const auto id = EmulationSession::GetProgramId(env, jprogramId);
     if (!id)
         return Common::Android::ToJString(env, "Invalid title");
+    if (Settings::values.current_user.GetValue() != 0)
+        return Common::Android::ToJString(env, "Cloud Saves supports the default local profile only.");
     const auto dir = Common::Android::GetJString(env, jdir);
+    const auto revision = Common::Android::GetJString(env, jrevision);
     const auto result = WebService::NextendoApi::CloudSaveDirectory(
         std::format("{:016X}", id), std::filesystem::path{dir}, restore == JNI_TRUE,
-        [] { return !EmulationSession::GetInstance().IsRunning(); });
+        [] { return !EmulationSession::GetInstance().IsRunning(); }, revision);
     return Common::Android::ToJString(env, result);
 #else
     return Common::Android::ToJString(env, "Cloud Saves unavailable");
 #endif
 }
 
-jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject jobj,'''),
+jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_nexdenCloudVersions(JNIEnv* env, jobject, jstring jprogramId) {
+#ifdef ENABLE_WEB_SERVICE
+    const auto id = EmulationSession::GetProgramId(env, jprogramId);
+    if (!id)
+        return Common::Android::ToJString(env, R"({"error":"Invalid title"})");
+    return Common::Android::ToJString(env,
+        WebService::NextendoApi::CloudListVersions(std::format("{:016X}", id)));
+#else
+    return Common::Android::ToJString(env, R"({"error":"Cloud Saves unavailable"})");
+#endif
+}
+
+jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject jobj,''' ),
     ])
     base = "src/android/app/src/main/java/org/yuzu/yuzu_emu/"
     edit(base + "NativeLibrary.kt", [
         ('    external fun getSavePath(programId: String): String',
-         '    external fun getSavePath(programId: String): String\n\n    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean): String'),
+         '    external fun getSavePath(programId: String): String\n\n    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean, revision: String): String\n    external fun nexdenCloudVersions(programId: String): String'),
     ])
     edit(base + "fragments/GamePropertiesFragment.kt", [
         ('                val saveDirFile = File(args.game.saveDir)',
@@ -88,35 +103,71 @@ jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getSavePath(JNIEnv* env, jobject j
         com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.nexden_cloud_save)
             .setItems(choices) { _, selected ->
-                val restore = selected == 1
-                com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(choices[selected])
-                    .setMessage(if (restore) R.string.nexden_cloud_restore_warning else R.string.nexden_cloud_backup_warning)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok) { _, _ ->
-                        val id = args.game.programId
-                        val path = args.game.saveDir
-                        ProgressDialogFragment.newInstance(
-                            requireActivity(), R.string.nexden_cloud_working, false
-                        ) { _, _ ->
-                            withContext(Dispatchers.IO) {
-                                NativeLibrary.nexdenCloudSave(id, path, restore)
-                            }
-                        }.show(parentFragmentManager, ProgressDialogFragment.TAG)
-                    }.show()
+                if (selected == 1) showNexDenCloudVersions()
+                else confirmNexDenCloud(false, "")
+            }.show()
+    }
+
+    private fun showNexDenCloudVersions() {
+        val id = args.game.programId
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = runCatching {
+                val raw = withContext(Dispatchers.IO) { NativeLibrary.nexdenCloudVersions(id) }
+                org.json.JSONTokener(raw).nextValue()
+            }.getOrNull()
+            if (!isAdded || view == null) return@launch
+            if (result !is org.json.JSONArray) {
+                val message = (result as? org.json.JSONObject)?.optString("error")
+                Toast.makeText(requireContext(), message ?: "Could not read cloud versions", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (result.length() == 0) {
+                Toast.makeText(requireContext(), "No cloud backup exists", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val entries = (0 until result.length()).map { result.getJSONObject(it) }
+            val labels = entries.mapIndexed { index, entry ->
+                val date = entry.getString("updated_at")
+                val bytes = entry.getLong("size")
+                (if (index == 0) "Latest: " else "") + date + " (" + bytes + " bytes)"
+            }.toTypedArray()
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                .setTitle("Cloud save versions")
+                .setItems(labels) { _, index ->
+                    confirmNexDenCloud(true, entries[index].getString("revision"))
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+    }
+
+    private fun confirmNexDenCloud(restore: Boolean, revision: String) {
+        if (NativeLibrary.isRunning()) return
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+            .setTitle(if (restore) R.string.nexden_cloud_restore else R.string.nexden_cloud_backup)
+            .setMessage(if (restore) R.string.nexden_cloud_restore_warning else R.string.nexden_cloud_backup_warning)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val id = args.game.programId
+                val path = args.game.saveDir
+                ProgressDialogFragment.newInstance(
+                    requireActivity(), R.string.nexden_cloud_working, false
+                ) { _, _ ->
+                    withContext(Dispatchers.IO) {
+                        NativeLibrary.nexdenCloudSave(id, path, restore, revision)
+                    }
+                }.show(parentFragmentManager, ProgressDialogFragment.TAG)
             }.show()
     }
 
     private val importSaves ='''),
     ])
     edit("src/android/app/src/main/res/values/strings.xml", [
-        ('</resources>', '''    <string name="nexden_cloud_save">NexDen Cloud Saves (test)</string>
+        ('</resources>', '''    <string name="nexden_cloud_save">NexDen Cloud Saves</string>
     <string name="nexden_cloud_save_description">Back up or restore this game with your Nextendo account</string>
     <string name="nexden_cloud_stop_game">Stop emulation before using Cloud Saves.</string>
     <string name="nexden_cloud_backup">Upload cloud backup</string>
     <string name="nexden_cloud_restore">Restore cloud backup</string>
     <string name="nexden_cloud_backup_warning">This uploads your current local save as the latest cloud version. Previous cloud versions are retained. Ensure this is the save you want to use on other devices.</string>
-    <string name="nexden_cloud_restore_warning">This replaces the current local save with the latest cloud version. Your original local directory is preserved as a backup.</string>
+    <string name="nexden_cloud_restore_warning">This replaces the current local save with the selected cloud version. Your original local directory is preserved as a backup.</string>
     <string name="nexden_cloud_working">NexDen Cloud Saves</string>
 </resources>'''),
     ])
@@ -129,8 +180,8 @@ else:
         ('    QAction* open_save_location = context_menu.addAction(tr("Open Save Data Location"));',
          '''    QAction* open_save_location = context_menu.addAction(tr("Open Save Data Location"));
 #ifdef ENABLE_WEB_SERVICE
-    auto* cloud_backup = context_menu.addAction(tr("NexDen Cloud: Upload Backup (test)"));
-    auto* cloud_restore = context_menu.addAction(tr("NexDen Cloud: Restore Backup (test)"));
+    auto* cloud_backup = context_menu.addAction(tr("NexDen Cloud: Upload Backup"));
+    auto* cloud_restore = context_menu.addAction(tr("NexDen Cloud: Restore Backup"));
     cloud_backup->setVisible(program_id != 0);
     cloud_restore->setVisible(program_id != 0);
     connect(cloud_backup, &QAction::triggered, this, [this, program_id, path]() {
@@ -142,12 +193,54 @@ else:
 #endif'''),
     ])
     edit("src/yuzu/main_window.cpp", [
+        ('#include <QtConcurrentRun>', '''#include <QtConcurrentRun>
+#include <QEventLoop>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProgressBar>
+#include <QVBoxLayout>
+#include <QLabel>
+
+#ifdef ENABLE_WEB_SERVICE
+namespace {
+class NexDenCloudDialog final : public QDialog {
+public:
+    using QDialog::QDialog;
+    void reject() override {}
+};
+std::string RunNexDenCloudTask(QWidget* parent, std::function<std::string()> task) {
+    NexDenCloudDialog dialog(parent);
+    dialog.setWindowTitle(QObject::tr("NexDen Cloud Saves"));
+    dialog.setWindowModality(Qt::WindowModal);
+    dialog.setWindowFlag(Qt::WindowCloseButtonHint, false);
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(QObject::tr("Synchronizing saves..."), &dialog));
+    auto* progress = new QProgressBar(&dialog);
+    progress->setRange(0, 0);
+    layout->addWidget(progress);
+    QFutureWatcher<std::string> watcher;
+    QEventLoop loop;
+    QObject::connect(&watcher, &QFutureWatcher<std::string>::finished, &loop, &QEventLoop::quit);
+    dialog.show();
+    watcher.setFuture(QtConcurrent::run(std::move(task)));
+    if (!watcher.isFinished()) loop.exec();
+    dialog.hide();
+    try {
+        return watcher.result();
+    } catch (const std::exception&) {
+        return "Cloud operation failed; check local saves before retrying.";
+    }
+}
+}
+#endif'''),
         ('    ASSERT_MSG(has_user_save != has_device_save, "Game uses both user and device savedata?");\n\n    switch (target) {\n    case GameListOpenTarget::SaveData: {',
          '''    const bool cloud = target == GameListOpenTarget::CloudBackup ||
                        target == GameListOpenTarget::CloudRestore;
-    if (cloud && (emulation_running || !has_user_save || has_device_save)) {
+    if (cloud && (emulation_running || !has_user_save || has_device_save ||\n                  Settings::values.current_user.GetValue() != 0)) {
         QMessageBox::warning(this, tr("NexDen Cloud"),
-                             tr("Stop emulation. This test supports account saves only."));
+                             tr("Stop emulation. Cloud Saves supports account saves on the default local profile."));
         return;
     }
     ASSERT_MSG(has_user_save != has_device_save, "Game uses both user and device savedata?");
@@ -164,14 +257,50 @@ else:
          '''#ifdef ENABLE_WEB_SERVICE
     if (cloud) {
         const bool restore = target == GameListOpenTarget::CloudRestore;
+        const auto title = std::format("{:016X}", program_id);
+        std::string revision;
+        if (restore) {
+            const auto response = RunNexDenCloudTask(this, [title] {
+                return WebService::NextendoApi::CloudListVersions(title);
+            });
+            const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(response));
+            if (!document.isArray() || document.array().isEmpty()) {
+                const auto message = document.isObject()
+                    ? document.object().value(QStringLiteral("error")).toString()
+                    : tr("No cloud backup exists.");
+                QMessageBox::information(this, tr("NexDen Cloud Saves"), message);
+                return;
+            }
+            QStringList labels;
+            QStringList revisions;
+            for (const auto& value : document.array()) {
+                const auto entry = value.toObject();
+                labels << tr("%1. %2 (%3 bytes)").arg(labels.size() + 1)
+                    .arg(entry.value(QStringLiteral("updated_at")).toString())
+                    .arg(entry.value(QStringLiteral("size")).toInteger());
+                revisions << entry.value(QStringLiteral("revision")).toString();
+            }
+            bool ok = false;
+            const auto selected = QInputDialog::getItem(this, tr("Cloud save versions"),
+                tr("Choose a version (latest first):"), labels, 0, false, &ok);
+            const auto index = labels.indexOf(selected);
+            if (!ok || index < 0) return;
+            revision = revisions[index].toStdString();
+        }
         const auto message = restore
-            ? tr("Restore the latest cloud save? The existing local directory is kept as a backup.")
+            ? tr("Restore the selected cloud save? The existing local directory is kept as a backup.")
             : tr("Upload the local save as the latest cloud version? Previous cloud versions are retained.");
-        if (QMessageBox::question(this, tr("NexDen Cloud Saves (test)"), message) != QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("NexDen Cloud Saves"), message) != QMessageBox::Yes)
             return;
-        const auto result = WebService::NextendoApi::CloudSaveDirectory(
-            std::format("{:016X}", program_id), path, restore, [this] { return !emulation_running; });
-        QMessageBox::information(this, tr("NexDen Cloud Saves (test)"), QString::fromStdString(result));
+        const auto result = RunNexDenCloudTask(this, [this, title, path, restore, revision] {
+            return WebService::NextendoApi::CloudSaveDirectory(title, path, restore, [this] {
+                bool stopped = false;
+                QMetaObject::invokeMethod(this, [this, &stopped] { stopped = !emulation_running; },
+                                          Qt::BlockingQueuedConnection);
+                return stopped;
+            }, revision);
+        });
+        QMessageBox::information(this, tr("NexDen Cloud Saves"), QString::fromStdString(result));
         return;
     }
 #endif
@@ -206,8 +335,8 @@ if PLATFORM == "android":
     ])
     base = "src/android/app/src/main/java/org/yuzu/yuzu_emu/"
     edit(base + "NativeLibrary.kt", [
-        ('    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean): String',
-         '''    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean): String
+        ('    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean, revision: String): String',
+         '''    external fun nexdenCloudSave(programId: String, directory: String, restore: Boolean, revision: String): String
     external fun nexdenCloudPrepare(programId: String, path: String, choose: (String) -> Int): String
     external fun nexdenCloudCancel()
     external fun nexdenCloudTakeNotice(): String'''),
@@ -373,16 +502,22 @@ else:
                     {}, vfs, FileSys::SaveDataSpaceId::User, FileSys::SaveDataType::Account,
                     title_id, profile->AsU128(), 0);
                 const auto dir = Common::FS::ConcatPathSafe(root, relative);
-                const auto result = WebService::NextendoApi::CloudAutoBegin(
-                    std::format("{:016X}", title_id), dir, [this](const std::string& details) -> int {
-                        QMessageBox dialog(QMessageBox::Question, tr("Cloud Save Conflict"),
-                                           QString::fromStdString(details), QMessageBox::NoButton, this);
-                        auto* local = dialog.addButton(tr("Use local save"), QMessageBox::AcceptRole);
-                        auto* remote = dialog.addButton(tr("Use cloud save"), QMessageBox::ActionRole);
-                        dialog.addButton(QMessageBox::Cancel);
-                        dialog.exec();
-                        return dialog.clickedButton() == local ? 1 : dialog.clickedButton() == remote ? 2 : 0;
-                    });
+                const auto result = RunNexDenCloudTask(this, [this, title_id, dir] {
+                    return WebService::NextendoApi::CloudAutoBegin(
+                        std::format("{:016X}", title_id), dir, [this](const std::string& details) -> int {
+                            int choice = 0;
+                            QMetaObject::invokeMethod(this, [this, &details, &choice] {
+                                QMessageBox dialog(QMessageBox::Question, tr("Cloud Save Conflict"),
+                                                   QString::fromStdString(details), QMessageBox::NoButton, this);
+                                auto* local = dialog.addButton(tr("Use local save"), QMessageBox::AcceptRole);
+                                auto* remote = dialog.addButton(tr("Use cloud save"), QMessageBox::ActionRole);
+                                dialog.addButton(QMessageBox::Cancel);
+                                dialog.exec();
+                                choice = dialog.clickedButton() == local ? 1 : dialog.clickedButton() == remote ? 2 : 0;
+                            }, Qt::BlockingQueuedConnection);
+                            return choice;
+                        });
+                });
                 if (!result.empty())
                     QMessageBox::information(this, tr("NexDen Cloud Saves"), QString::fromStdString(result.substr(6)));
                 if (result.starts_with("CANCEL:"))
@@ -400,7 +535,7 @@ else:
         ('    emulation_running = false;\n\n    discord_rpc->Update();',
          '''    emulation_running = false;
 #ifdef ENABLE_WEB_SERVICE
-    const auto cloud_notice = WebService::NextendoApi::CloudAutoEnd();
+    const auto cloud_notice = RunNexDenCloudTask(this, [] { return WebService::NextendoApi::CloudAutoEnd(); });
     if (!cloud_notice.empty())
         QMessageBox::warning(this, tr("NexDen Cloud Saves"), QString::fromStdString(cloud_notice));
 #endif
