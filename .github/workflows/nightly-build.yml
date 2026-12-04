@@ -104,7 +104,8 @@ jobs:
               grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt"; then
+            gh release view "$combined" --json body --jq .body > "$RUNNER_TEMP/combined-notes.txt"
+            if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fq 'ArmadaOS build environment: Fedora 44' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "armada=true" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
               armada_backfill=true
@@ -116,7 +117,7 @@ jobs:
             if [ "$armada_backfill" = true ]; then
               echo "android=false" >> "$GITHUB_OUTPUT"
               echo "steamdeck=false" >> "$GITHUB_OUTPUT"
-              echo "Only ArmadaOS requires a PGO refresh; retaining published Android and Steam Deck assets." >> "$GITHUB_STEP_SUMMARY"
+              echo "Only ArmadaOS requires a Fedora 44 refresh; retaining published Android and Steam Deck assets." >> "$GITHUB_STEP_SUMMARY"
             elif [ "${{ github.event_name }}" != schedule ] && [ "$RELEASE_METADATA_ONLY" != true ]; then
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
@@ -989,10 +990,12 @@ jobs:
           if-no-files-found: warn
 
   armada:
-    name: Build native ArmadaOS ARM64 (NCE + PGO + Banners Turnip)
+    name: Build native Fedora 44 ArmadaOS (NCE + PGO + Wayland)
     needs: discover
     if: ${{ needs.discover.outputs.armada == 'true' }}
     runs-on: ubuntu-24.04-arm
+    container:
+      image: quay.io/fedora/fedora:44
     timeout-minutes: 300
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache-armada
@@ -1002,6 +1005,13 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
+      - name: Bootstrap Fedora native ARM64 environment
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = aarch64
+          cat /etc/os-release
+          dnf -y install git git-lfs ca-certificates jq python3 tar gzip unzip curl findutils which coreutils diffutils patch shadow-utils
       - uses: actions/checkout@v4
         with:
           ref: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
@@ -1014,6 +1024,10 @@ jobs:
           NIGHTLY_SHA: ${{ needs.discover.outputs.sha }}
         run: |
           set -euo pipefail
+          # Container root and checkout's host UID differ. Trust only this runner's checkout.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/cloud-ci"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/nextendo-ci-config"
           base=1cd2ecd562c5679c3220129259b64d3f38b862cf
           port="$(git rev-parse HEAD)"
           git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
@@ -1192,87 +1206,46 @@ jobs:
           sed -i 's/Eden-Nextendo-SteamDeck-x86_64.AppImage/Eden-Nextendo-ArmadaOS-aarch64.AppImage/g' src/yuzu/nexden_updater.h
           grep -F 'Eden-Nextendo-ArmadaOS-aarch64.AppImage' src/yuzu/nexden_updater.h >/dev/null
           rm -rf nextendo-ci-config
-      - name: Install Linux build dependencies
+      - name: Install Fedora 44 native build and runtime libraries
         shell: bash
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y unzip binutils llvm-19 clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
-          python3 -m venv "$RUNNER_TEMP/eden-tools"
-          "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
-          echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
-          echo "CC=clang-19" >> "$GITHUB_ENV"
-          echo "CXX=clang++-19" >> "$GITHUB_ENV"
-          clang++-19 --version
-      - name: Discover and validate software Vulkan driver before compilation
+          dnf -y install clang llvm lld gcc-c++ cmake ninja-build ccache autoconf automake libtool pkgconf-pkg-config nasm file patchelf desktop-file-utils squashfs-tools xorg-x11-server-Xvfb xorg-x11-xauth xdotool mesa-vulkan-drivers mesa-dri-drivers glslang libglvnd-devel mesa-libGLU-devel hidapi-devel pulseaudio-libs-devel systemd-devel xcb-util-wm-devel xcb-util-image-devel xcb-util-keysyms-devel xcb-util-renderutil-devel xcb-util-cursor-devel libxcb-devel libX11-devel libXext-devel libxkbcommon-devel libxkbcommon-x11-devel lz4-devel libzstd-devel openssl-devel zlib-devel libva-devel libvdpau-devel vulkan-loader-devel vulkan-headers libusb1-devel opus-devel alsa-lib-devel wayland-devel wayland-protocols-devel libdrm-devel libXrandr-devel libXi-devel libXfixes-devel libXcursor-devel libXScrnSaver-devel libXtst-devel libXinerama-devel libXrender-devel fribidi-devel libthai-devel jack-audio-connection-kit-devel pipewire-devel libdecor-devel liburing-devel mesa-libgbm-devel dbus-devel ibus-devel qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtcharts-devel qt6-qtwayland-devel qt6-qttools-devel qt6-qtsvg-devel qt6-qtmultimedia-devel SDL3-devel weston
+          echo "CC=clang" >> "$GITHUB_ENV"
+          echo "CXX=clang++" >> "$GITHUB_ENV"
+          clang++ --version
+          rpm -q glibc qt6-qtbase SDL3 libva mesa-vulkan-drivers
+          qmake="$(command -v qmake-qt6 || command -v qmake6 || command -v qmake)"
+          test -x "$qmake"
+          echo "QMAKE=$qmake" >> "$GITHUB_ENV"
+          echo "$(dirname "$qmake")" >> "$GITHUB_PATH"
+          echo "$("$qmake" -query QT_INSTALL_BINS)" >> "$GITHUB_PATH"
+          echo "FEDORA_QT_PLUGINS=$("$qmake" -query QT_INSTALL_PLUGINS)" >> "$GITHUB_ENV"
+          nm -D /usr/lib64/libva.so.2 | grep -E '[[:space:]]vaMapBuffer2(@@.*)?$'
+      - name: Verify native Vulkan and Qt platform dependencies
         shell: bash
         run: |
           set -euo pipefail
-          dpkg -L mesa-vulkan-drivers > "$RUNNER_TEMP/mesa-vulkan-files.txt"
-          icd=$(awk '/\/(lvp|lavapipe)_icd[^/]*\.json$/ && !found {print; found=1}' "$RUNNER_TEMP/mesa-vulkan-files.txt")
-          if [ -z "$icd" ] || [ ! -s "$icd" ]; then
-            cat "$RUNNER_TEMP/mesa-vulkan-files.txt"
-            echo "::error::Mesa software Vulkan ICD manifest not found"
-            exit 1
-          fi
-          echo "Software Vulkan ICD: $icd"
-          cat "$icd"
+          icd="$(find /usr/share/vulkan/icd.d -type f -name 'lvp_icd*.json' -print -quit)"
+          test -s "$icd"
           echo "EDEN_SMOKE_VULKAN_ICD=$icd" >> "$GITHUB_ENV"
-      - name: Restore Qt SDK
-        id: qt
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/Qt
-          key: eden-armada-qt-6.8.3-gccarm64-v1
-      - name: Install Qt 6.8.3
-        if: steps.qt.outputs.cache-hit != 'true'
-        run: aqt install-qt linux_arm64 desktop 6.8.3 linux_gcc_arm64 -O "$RUNNER_TEMP/Qt" -m qtcharts
-      - name: Set Qt environment
-        run: |
-          qt="$RUNNER_TEMP/Qt/6.8.3/gcc_arm64"
-          test -x "$qt/bin/qmake"
-          echo "$qt/bin" >> "$GITHUB_PATH"
-          echo "CMAKE_PREFIX_PATH=$qt" >> "$GITHUB_ENV"
-          echo "QMAKE=$qt/bin/qmake" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$qt/lib" >> "$GITHUB_ENV"
-      - name: Check Qt XCB runtime dependencies before compilation
-        shell: bash
-        run: |
-          set -euo pipefail
-          qt="$RUNNER_TEMP/Qt/6.8.3/gcc_arm64"
-          ldd "$qt/plugins/platforms/libqxcb.so" | tee "$RUNNER_TEMP/qt-xcb-deps.txt"
-          if grep -F 'not found' "$RUNNER_TEMP/qt-xcb-deps.txt"; then
-            echo "::error::Qt XCB runtime dependency missing"
-            exit 1
-          fi
-      - name: Build pinned libva with FFmpeg-compatible symbols
-        shell: bash
-        run: |
-          set -euxo pipefail
-          sudo apt-get install -y meson libx11-xcb-dev libxcb-dri3-dev
-          git clone --depth 1 --branch 2.22.0 https://github.com/intel/libva.git "$RUNNER_TEMP/libva-src"
-          test "$(git -C "$RUNNER_TEMP/libva-src" rev-parse HEAD)" = 217da1c28336d6a7e9c0c4cb8f1c303968a675f1
-          meson setup "$RUNNER_TEMP/libva-build" "$RUNNER_TEMP/libva-src" --prefix="$RUNNER_TEMP/libva-prefix" --libdir=lib --buildtype=release -Dwith_x11=yes -Dwith_wayland=yes -Ddriverdir=/usr/lib/dri
-          meson compile -C "$RUNNER_TEMP/libva-build"
-          meson install -C "$RUNNER_TEMP/libva-build"
-          nm -D "$RUNNER_TEMP/libva-prefix/lib/libva.so.2" > "$RUNNER_TEMP/libva-symbols.txt"
-          grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/libva-symbols.txt"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libva-prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          test -f "$FEDORA_QT_PLUGINS/platforms/libqxcb.so"
+          find "$FEDORA_QT_PLUGINS/platforms" -name '*wayland*.so' | grep -q .
       - name: Fetch and validate official Eden PGO profile
         shell: bash
         run: |
           set -euo pipefail
           profile="$RUNNER_TEMP/eden.profdata"
           curl -fsSL --retry 5 --retry-all-errors 'https://api.github.com/repos/Eden-CI/PGO/releases/latest' > "$RUNNER_TEMP/eden-pgo-release.json"
-          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-19", architecture:"aarch64", optimization:"PGO", flags:"-O3 -pipe -march=armv8.2-a+lse+rcpc -mtune=cortex-a715"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/armada-pgo.json"
+          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang", architecture:"aarch64", distribution:"Fedora 44", display:"Wayland (X11 fallback)", optimization:"PGO", flags:"-O3 -pipe -march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/armada-pgo.json"
           url="$(jq -er .url "$RUNNER_TEMP/armada-pgo.json")"
           [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
           curl -fL --retry 5 --retry-all-errors -o "$profile" "$url"
           printf '%s  %s\n' "$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/armada-pgo.json")" "$profile" | sha256sum -c -
-          llvm-profdata-19 show "$profile" | tee "$RUNNER_TEMP/armada-pgo-profile.log"
+          llvm-profdata show "$profile" | tee "$RUNNER_TEMP/armada-pgo-profile.log"
           grep -E 'Total functions: [1-9][0-9]*' "$RUNNER_TEMP/armada-pgo-profile.log"
           printf 'int main() { return 0; }\n' > "$RUNNER_TEMP/pgo-probe.cpp"
-          clang++-19 -O3 -fprofile-use="$profile" -Wno-profile-instr-unprofiled "$RUNNER_TEMP/pgo-probe.cpp" -o "$RUNNER_TEMP/pgo-probe"
+          clang++ -O3 -fprofile-use="$profile" -Wno-profile-instr-unprofiled "$RUNNER_TEMP/pgo-probe.cpp" -o "$RUNNER_TEMP/pgo-probe"
           "$RUNNER_TEMP/pgo-probe"
           echo "EDEN_PGO_PROFILE=$profile" >> "$GITHUB_ENV"
           echo "ArmadaOS: official Eden PGO $(jq -r .tag "$RUNNER_TEMP/armada-pgo.json")" >> "$GITHUB_STEP_SUMMARY"
@@ -1282,15 +1255,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache-armada
-          key: eden-armada-ccache-noble-clang19-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: eden-armada-ccache-noble-fedora44-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            eden-armada-ccache-noble-clang19-v1-
+            eden-armada-ccache-noble-fedora44-v1-
       - name: Restore Linux CPM sources
         id: cpm
         uses: actions/cache/restore@v4
         with:
           path: .cache/cpm
-          key: eden-armada-cpm-noble-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+          key: eden-armada-cpm-fedora44-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
       - name: Configure Linux ARM64
         id: configure
         shell: bash
@@ -1299,10 +1272,11 @@ jobs:
           test -s "$EDEN_PGO_PROFILE"
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DYUZU_BUILD_PRESET=custom \
-            -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib" \
-            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
-            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
-            -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
             -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
@@ -1324,6 +1298,9 @@ jobs:
           set -euxo pipefail
           mkdir -p artifacts AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps "$RUNNER_TEMP/deploy"
           install -m 755 build/bin/eden AppDir/usr/bin/eden
+          # Fedora emits modern ELF RELR relocations; use Fedora LLVM, never the older bundled GNU strip.
+          llvm-strip --strip-debug AppDir/usr/bin/eden
+          export NO_STRIP=1
           cp dist/dev.eden_emu.eden.svg AppDir/usr/share/icons/hicolor/scalable/apps/eden-nextendo.svg
           cp dist/dev.eden_emu.eden.svg AppDir/eden-nextendo.svg
           cat > AppDir/usr/share/applications/eden-nextendo.desktop <<'EOF'
@@ -1351,16 +1328,25 @@ jobs:
           chmod +x ./*.AppImage
           export PATH="$PWD:$PATH"
           cd "$GITHUB_WORKSPACE"
+          # The Qt deployment plugin supports explicit extra platform plugins.
+          export EXTRA_PLATFORM_PLUGINS="$(find "$FEDORA_QT_PLUGINS/platforms" -maxdepth 1 -name '*wayland*.so' -printf '%f\n' | sort | paste -sd ';' -)"
+          test -n "$EXTRA_PLATFORM_PLUGINS"
           linuxdeploy-aarch64.AppImage --appdir AppDir --executable AppDir/usr/bin/eden --desktop-file AppDir/eden-nextendo.desktop --icon-file AppDir/eden-nextendo.svg --plugin qt
-          # Ship the matching VA-API userspace libraries; keep GPU drivers on the host.
-          for library in "$RUNNER_TEMP"/libva-prefix/lib/libva*.so.2; do
-            test -f "$library"
-            cp -L --remove-destination "$library" "AppDir/usr/lib/$(basename "$library")"
+          # Include native Wayland platform and shell plugins.
+          for category in platforms wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
+            if [ -d "$FEDORA_QT_PLUGINS/$category" ]; then
+              mkdir -p "AppDir/usr/plugins/$category"
+              cp -a "$FEDORA_QT_PLUGINS/$category/." "AppDir/usr/plugins/$category/"
+            fi
           done
-          mkdir -p AppDir/usr/share/licenses/libva
-          cp "$RUNNER_TEMP/libva-src/COPYING" AppDir/usr/share/licenses/libva/
-          nm -D AppDir/usr/lib/libva.so.2 > "$RUNNER_TEMP/bundled-libva-symbols.txt"
-          grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/bundled-libva-symbols.txt"
+          # Resolve dependencies from the original installed plugin files, including shell integrations.
+          for category in platforms wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
+            [ -d "$FEDORA_QT_PLUGINS/$category" ] || continue
+            while IFS= read -r -d '' plugin; do
+              linuxdeploy-aarch64.AppImage --appdir AppDir --library "$plugin"
+            done < <(find "$FEDORA_QT_PLUGINS/$category" -maxdepth 1 -type f -name '*.so' -print0)
+          done
+          test -f AppDir/usr/plugins/platforms/libqwayland.so
           # Bundle the newest standard Linux/glibc Banners Turnip, not Android or OneUI.
           driver_dir="$GITHUB_WORKSPACE/AppDir/usr/share/nexden/turnip"
           mkdir -p "$driver_dir"
@@ -1382,7 +1368,7 @@ jobs:
           cp "$driver_dir/source.json" artifacts/armada-gpu-driver.json
           cp "$RUNNER_TEMP/armada-pgo.json" artifacts/armada-pgo.json
           cp "$RUNNER_TEMP/armada-pgo.json" "$driver_dir/pgo.json"
-          # The isolated launcher selects the bundled driver only for this process.
+          # Armada Control owns driver selection; Banners remains bundled and selectable.
           rm -f AppDir/AppRun
           cat > AppDir/AppRun <<'EOF'
           #!/bin/sh
@@ -1397,8 +1383,39 @@ jobs:
               export LIBVA_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
             fi
           fi
-          export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
-          if [ "${NEXDEN_USE_SYSTEM_VULKAN:-0}" != 1 ]; then
+          if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+            if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+              export QT_QPA_PLATFORM=wayland
+            else
+              export QT_QPA_PLATFORM=xcb
+            fi
+          fi
+          # Register bundled driver with Armada Control as an ordinary user.
+          if [ -x /usr/libexec/armada/armada-game-launch ]; then
+            tag="$(sed -n 's/.*"tag":[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/usr/share/nexden/turnip/source.json" | head -n1)"
+            case "$tag" in
+              ''|*[!A-Za-z0-9._-]*) tag= ;;
+            esac
+            if [ -n "$tag" ]; then
+              root="$HOME/.local/share/armada/turnip"
+              target="$root/NexDen-Banners-$tag"
+              if [ ! -e "$target" ]; then
+                if mkdir -p "$root" && tmp="$(mktemp -d "$root/.nexden-XXXXXX")"; then
+                  if cp "$HERE/usr/share/nexden/turnip/libvulkan_freedreno.so" "$tmp/" &&
+                     printf '{"name":"NexDen Banners Turnip %s","mesaVersion":"%s"}\n' "$tag" "$tag" > "$tmp/meta.json"; then
+                    mv -T --no-clobber "$tmp" "$target" || true
+                  fi
+                  rm -rf -- "$tmp"
+                fi
+              fi
+            fi
+          fi
+          if [ "${NEXDEN_VULKAN_DRIVER:-auto}" = bundled ]; then
+            export VK_DRIVER_FILES="$HERE/usr/share/nexden/turnip/nexden_icd.json"
+            export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+          elif [ "${NEXDEN_USE_SYSTEM_VULKAN:-0}" != 1 ] && [ "${NEXDEN_VULKAN_DRIVER:-auto}" != system ] &&
+               [ -z "${VK_DRIVER_FILES:-}" ] && [ -z "${VK_ICD_FILENAMES:-}" ] &&
+               [ ! -x /usr/libexec/armada/armada-game-launch ]; then
             export VK_DRIVER_FILES="$HERE/usr/share/nexden/turnip/nexden_icd.json"
             export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
           fi
@@ -1458,6 +1475,36 @@ jobs:
             echo "Timed out waiting for Eden desktop window"
             exit 1
           ' _ "$image"
+      - name: Verify native Qt Wayland launch on Fedora headless compositor
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$GITHUB_WORKSPACE/artifacts/Eden-Nextendo-ArmadaOS-aarch64.AppImage"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export WAYLAND_DISPLAY=nexden-ci
+          weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
+          compositor=$!
+          pid=
+          trap 'if [ -n "$pid" ]; then kill -- -"$pid" 2>/dev/null || true; fi; kill "$compositor" 2>/dev/null || true; cat "$RUNNER_TEMP/weston.log" "$RUNNER_TEMP/wayland.log" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 1; done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          export VK_DRIVER_FILES="$EDEN_SMOKE_VULKAN_ICD"
+          export NEXDEN_USE_SYSTEM_VULKAN=1 LIBGL_ALWAYS_SOFTWARE=1
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/wayland-config" XDG_DATA_HOME="$RUNNER_TEMP/wayland-data" XDG_CACHE_HOME="$RUNNER_TEMP/wayland-cache"
+          env -u DISPLAY -u QT_QPA_PLATFORM -u LD_LIBRARY_PATH WAYLAND_DEBUG=client setsid "$image" > "$RUNNER_TEMP/wayland.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do
+            kill -0 "$pid"
+            if grep -Eq 'xdg_(surface|toplevel).*configure' "$RUNNER_TEMP/wayland.log"; then
+              sleep 3
+              kill -0 "$pid"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::No configured native Wayland window"
+          exit 1
       - name: Save verified ArmadaOS online AppImage
         uses: actions/upload-artifact@v4
         with:
@@ -1488,18 +1535,21 @@ jobs:
         with:
           path: .cache/cpm
           key: ${{ steps.cpm.outputs.cache-primary-key }}
+      - name: Preserve successfully compiled executable for packaging diagnostics
+        if: failure() && hashFiles('build/bin/eden') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: armada-fedora44-compiled-private
+          path: build/bin/eden
+          retention-days: 3
+          if-no-files-found: warn
       - name: Save Linux build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: armada-diagnostic-logs
-          path: |
-            ${{ runner.temp }}/linux-configure.log
-            ${{ runner.temp }}/linux-build.log
-            ${{ runner.temp }}/linux-version.log
-            ${{ runner.temp }}/linux-ccache.log
-            ${{ runner.temp }}/armada-pgo-profile.log
-            ${{ runner.temp }}/armada-pgo.json
+          name: armada-fedora44-diagnostic-logs
+          path: /__w/_temp/*.log
+
           retention-days: 7
           if-no-files-found: warn
 
@@ -1593,7 +1643,8 @@ jobs:
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
-          - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, bundled Banners Turnip Linux; NEXDEN_USE_SYSTEM_VULKAN=1 selects the host driver).
+          - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).
+          ArmadaOS build environment: Fedora 44
           - SHA256SUMS.txt: checksums for all three installers.
 
           NexDen Cloud automatic sync is opt-in. Enable Cloud Saves in the Nextendo menu; local/cloud conflicts are resolved before launch. The default local account profile is supported. Game exit uploads changes with revision checks.
@@ -1694,11 +1745,21 @@ jobs:
           if ! grep -Fq "official Eden PGO profile" existing/notes.md; then
             printf '\nArmadaOS uses the official Eden PGO profile (%s), compiled natively for ARM64. See the build provenance below.\n' "$(jq -r .tag armada/armada-pgo.json)" >> existing/notes.md
           fi
-          for meta in armada/armada-gpu-driver.json armada/armada-pgo.json; do
-            printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$(basename "$meta")" >> existing/notes.md
-            jq . "$meta" >> existing/notes.md
-            printf '```\n\n</details>\n' >> existing/notes.md
-          done
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          path = Path("existing/notes.md")
+          notes = path.read_text()
+          notes = re.sub(r"(?m)^- ArmadaOS ARM64:.*$", "- ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).", notes)
+          if "ArmadaOS build environment: Fedora 44" not in notes:
+              notes += "\nArmadaOS build environment: Fedora 44\n"
+          for name in ("armada-gpu-driver.json", "armada-pgo.json"):
+              marker = f"<details><summary>{name} — build provenance</summary>"
+              notes = re.sub(re.escape(marker) + r".*?</details>", "", notes, flags=re.S)
+              data = json.loads((Path("armada") / name).read_text())
+              notes += "\n" + marker + "\n\n```json\n" + json.dumps(data, indent=2) + "\n```\n\n</details>\n"
+          path.write_text(notes)
+          PY
           gh release upload "$tag" armada/Eden-Nextendo-ArmadaOS-aarch64.AppImage --clobber
           gh release upload "$tag" existing/SHA256SUMS.txt --clobber
           if [ "$RELEASE_CHANNEL" = r3 ]; then
