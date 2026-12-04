@@ -5,7 +5,7 @@ on:
     - cron: '37 * * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py', '.github/scripts/install-nexden-updater.py', '.github/scripts/NexDenUpdater.kt', '.github/scripts/nexden_updater.h', '.github/scripts/install-nexden-cloud.py', '.github/scripts/nexden-cloud-save.inc', '.github/scripts/test-nexden-cloud-archive.py']
+    paths: ['.github/workflows/nightly-build.yml', '.github/scripts/bundle-mali.py', '.github/scripts/install-nexden-updater.py', '.github/scripts/NexDenUpdater.kt', '.github/scripts/nexden_updater.h', '.github/scripts/install-nexden-cloud.py', '.github/scripts/nexden-cloud-save.inc', '.github/scripts/test-nexden-cloud-archive.py', '.github/scripts/install-nexden-branding.py']
 permissions:
   contents: read
 concurrency:
@@ -103,8 +103,19 @@ jobs:
             if [ "$channel" = r3 ]; then
               grep -Fxq update.json "$RUNNER_TEMP/combined-assets.txt"
             fi
-            echo "publish=false" >> "$GITHUB_OUTPUT"
             gh release view "$combined" --json body --jq .body > "$RUNNER_TEMP/combined-notes.txt"
+            if ! grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/combined-notes.txt"; then
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "android=true" >> "$GITHUB_OUTPUT"
+              echo "steamdeck=true" >> "$GITHUB_OUTPUT"
+              echo "armada=true" >> "$GITHUB_OUTPUT"
+              echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
+              echo "android_legacy=false" >> "$GITHUB_OUTPUT"
+              echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
+              echo "Branding refresh: all three platforms will replace existing assets only after successful builds." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "publish=false" >> "$GITHUB_OUTPUT"
             if ! grep -Fxq Eden-Nextendo-ArmadaOS-aarch64.AppImage "$RUNNER_TEMP/combined-assets.txt" || ! grep -Fq 'ArmadaOS build environment: Fedora 44' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "armada=true" >> "$GITHUB_OUTPUT"
               echo "armada_backfill=true" >> "$GITHUB_OUTPUT"
@@ -133,7 +144,7 @@ jobs:
             echo "armada=true" >> "$GITHUB_OUTPUT"
             echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
             for platform in android steamdeck; do
-              if [ "$channel" = r2 ] && grep -Fxq "nightly-$tag-r2-$platform" "$RUNNER_TEMP/published.txt"; then
+              if false; then # Old unbranded platform assets must not be reused
                 echo "$platform=false" >> "$GITHUB_OUTPUT"
                 echo "${platform}_legacy=true" >> "$GITHUB_OUTPUT"
               else
@@ -247,6 +258,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 cloud-ci/.github/scripts/install-nexden-cloud.py android
+          if command -v dnf >/dev/null 2>&1; then
+            dnf -y install python3-pillow
+          else
+            sudo apt-get update
+            sudo apt-get install -y python3-pil
+          fi
+          /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
       - name: Add upstream project credits to About screens
@@ -629,6 +647,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 cloud-ci/.github/scripts/install-nexden-cloud.py desktop
+          if command -v dnf >/dev/null 2>&1; then
+            dnf -y install python3-pillow
+          else
+            sudo apt-get update
+            sudo apt-get install -y python3-pil
+          fi
+          /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
       - name: Add upstream project credits to About screens
@@ -1106,6 +1131,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 cloud-ci/.github/scripts/install-nexden-cloud.py desktop
+          if command -v dnf >/dev/null 2>&1; then
+            dnf -y install python3-pillow
+          else
+            sudo apt-get update
+            sudo apt-get install -y python3-pil
+          fi
+          /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
       - name: Add upstream project credits to About screens
@@ -1641,6 +1673,8 @@ jobs:
           cat > release-notes.md <<EOF
           Private experimental NexDen Nightly (Eden fork). Choose your platform in Assets:
 
+          NexDen branding: ND v1
+
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
           - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).
@@ -1684,11 +1718,21 @@ jobs:
           test "$(gh api "repos/$GH_REPO" --jq .private)" = true
           tag="nightly-$NIGHTLY_TAG-$RELEASE_CHANNEL"
           if gh release view "$tag" --json isDraft --jq .isDraft > "$RUNNER_TEMP/draft-status"; then
-            test "$(cat "$RUNNER_TEMP/draft-status")" = true
+            if [ "$(cat "$RUNNER_TEMP/draft-status")" = false ]; then
+              gh release view "$tag" --json body --jq .body > "$RUNNER_TEMP/old-release-notes.txt"
+              if grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/old-release-notes.txt"; then
+                echo "::error::Existing branded release must not be overwritten"
+                exit 1
+              fi
+              echo "Refreshing existing release after verifying all three builds."
+            fi
           else
             gh release create "$tag" --target main --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft --prerelease --latest=false
           fi
-          gh release upload "$tag" release-output/* --clobber
+          gh release upload "$tag" release-output/*.apk release-output/*.AppImage release-output/SHA256SUMS.txt --clobber
+          if [ "$RELEASE_CHANNEL" = r3 ]; then
+            gh release upload "$tag" release-output/update.json --clobber
+          fi
           gh release edit "$tag" --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft=false --prerelease --latest=false
 
   release_armada_backfill:
