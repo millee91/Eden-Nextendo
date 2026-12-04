@@ -173,6 +173,10 @@ jobs:
           NIGHTLY_SHA: ${{ needs.discover.outputs.sha }}
         run: |
           set -euo pipefail
+          # Container root and checkout's host UID differ. Trust only this runner's checkout.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/cloud-ci"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/nextendo-ci-config"
           base=1cd2ecd562c5679c3220129259b64d3f38b862cf
           port="$(git rev-parse HEAD)"
           git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
@@ -674,15 +678,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: armada-fedora44-diagnostic-logs
-          path: |
-            ${{ runner.temp }}/linux-configure.log
-            ${{ runner.temp }}/linux-build.log
-            ${{ runner.temp }}/linux-version.log
-            ${{ runner.temp }}/linux-ccache.log
-            ${{ runner.temp }}/armada-pgo-profile.log
-            ${{ runner.temp }}/armada-pgo.json
-            ${{ runner.temp }}/weston.log
-            ${{ runner.temp }}/wayland.log
+          path: /__w/_temp/*.log
+
           retention-days: 7
           if-no-files-found: warn
 
