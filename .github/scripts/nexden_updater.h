@@ -3,6 +3,8 @@
 #include <QCryptographicHash>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QStorageInfo>
 #include <QTimer>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -24,8 +26,10 @@ inline const QByteArray token = QByteArray::fromBase64("@TOKEN@");
 inline constexpr qint64 build = @BUILD@;
 #if defined(__aarch64__)
 inline const QString assetName = QStringLiteral("Eden-Nextendo-ArmadaOS-aarch64.AppImage");
+inline constexpr unsigned elfMachine = 183;
 #elif defined(__x86_64__)
 inline const QString assetName = QStringLiteral("Eden-Nextendo-SteamDeck-x86_64.AppImage");
+inline constexpr unsigned elfMachine = 62;
 #else
 #error "Unsupported NexDen desktop updater architecture"
 #endif
@@ -64,6 +68,7 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
         });
         if (!file) timer.start(int(qMax<qint64>(1, 30000 - deadline.elapsed())));
         QByteArray data;
+        QByteArray elfHeader;
         bool failed = false;
         qint64 total = 0;
         auto consume = [&] {
@@ -71,6 +76,7 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
             if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
             total += chunk.size();
             if (file) {
+                if (elfHeader.size() < 20) elfHeader += chunk.left(20 - elfHeader.size());
                 if (total > expected || file->write(chunk) != chunk.size()) {
                     failed = true;
                     reply->abort();
@@ -110,6 +116,13 @@ inline QByteArray get(QNetworkAccessManager& manager, QUrl url, bool binary,
             throw std::runtime_error(QStringLiteral("GitHub request failed (HTTP %1): %2").arg(status).arg(errorText).toStdString());
         }
         require(!file || total == expected, "Download size mismatch");
+        if (file) {
+            require(elfHeader.size() >= 20 && elfHeader.left(4) == QByteArray("\\x7f" "ELF", 4) &&
+                    static_cast<unsigned char>(elfHeader[4]) == 2 &&
+                    static_cast<unsigned char>(elfHeader[5]) == 1 &&
+                    (static_cast<unsigned char>(elfHeader[18]) | (static_cast<unsigned>(static_cast<unsigned char>(elfHeader[19])) << 8)) == elfMachine,
+                    "Downloaded AppImage has the wrong CPU architecture");
+        }
         return data;
     }
     throw std::runtime_error("Too many download redirects");
@@ -140,15 +153,28 @@ inline void check(QWidget* parent) {
         checking.setMinimumDuration(0);
         checking.setAutoClose(false);
         checking.setAutoReset(false);
-        const auto releasesDoc = QJsonDocument::fromJson(get(manager, QUrl(api + QStringLiteral("/releases?per_page=100")), false, nullptr, nullptr, &checking));
+        const auto releasesDoc = QJsonDocument::fromJson(get(manager, QUrl(api + QStringLiteral("/releases?per_page=10")), false, nullptr, nullptr, &checking));
         require(releasesDoc.isArray(), "Invalid release list");
         const auto releases = releasesDoc.array();
         QJsonObject latest;
-        const QRegularExpression tagPattern(QStringLiteral("^nightly-v[0-9]+\\.[0-9a-f]{10}-r3$"));
+        quint64 newestRun = 0;
+        const QRegularExpression tagPattern(QStringLiteral("^nightly-v([0-9]+)\\.[0-9a-f]{10}-r3$"));
         for (const auto& item : releases) {
             auto r = item.toObject();
-            if (!r.value(QStringLiteral("draft")).toBool() && tagPattern.match(r.value(QStringLiteral("tag_name")).toString()).hasMatch() &&
-                r.value(QStringLiteral("published_at")).toString() > latest.value(QStringLiteral("published_at")).toString()) latest = r;
+            const auto match = tagPattern.match(r.value(QStringLiteral("tag_name")).toString());
+            if (r.value(QStringLiteral("draft")).toBool() || !match.hasMatch()) continue;
+            bool ok = false;
+            const auto run = match.captured(1).toULongLong(&ok);
+            if (!ok || run <= newestRun) continue;
+            // Do not select a release before both assets have been uploaded.
+            try {
+                asset(r, QStringLiteral("update.json"));
+                asset(r, assetName);
+            } catch (const std::exception&) {
+                continue;
+            }
+            newestRun = run;
+            latest = r;
         }
         QJsonObject manifest;
         if (!latest.isEmpty()) {
@@ -156,7 +182,9 @@ inline void check(QWidget* parent) {
             require(manifest.value(QStringLiteral("tag")) == latest.value(QStringLiteral("tag_name")) && manifest.value(QStringLiteral("build")).toInteger() > 0, "Invalid update metadata");
         }
         checking.hide();
-        if (latest.isEmpty() || manifest.value(QStringLiteral("build")).toInteger() <= build) {
+        const auto platformBuild = manifest.value(QStringLiteral("platform_builds")).toObject()
+                                       .value(assetName).toInteger(manifest.value(QStringLiteral("build")).toInteger());
+        if (latest.isEmpty() || platformBuild <= build) {
             QMessageBox::information(parent, QStringLiteral("NexDen updates"), QStringLiteral("No newer NexDen Nightly is available."));
         } else {
             const QString path = QFileInfo(qEnvironmentVariable("APPIMAGE")).canonicalFilePath();
@@ -171,6 +199,9 @@ inline void check(QWidget* parent) {
                     "Invalid download metadata");
             if (QMessageBox::question(parent, QStringLiteral("NexDen update available"),
                     latest.value(QStringLiteral("tag_name")).toString() + QStringLiteral("\nReplace the current AppImage? Close and reopen NexDen after installation.")) == QMessageBox::Yes) {
+                const QStorageInfo storage(QFileInfo(path).absolutePath());
+                require(!storage.isValid() || storage.bytesAvailable() < 0 || storage.bytesAvailable() >= size,
+                        "Not enough free storage for the update");
                 QSaveFile output(path);
                 output.setDirectWriteFallback(false);
                 require(output.open(QIODevice::WriteOnly), "Cannot create update file");
