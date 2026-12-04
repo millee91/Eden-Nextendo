@@ -766,43 +766,22 @@ jobs:
           p.write_text(s.replace(old, new))
           p = Path("src/yuzu/game/game_list.cpp")
           s = p.read_text()
-          old = '#include <QApplication>'
-          if s.count(old) != 1:
-              raise SystemExit("Desktop dialog navigation includes changed")
-          s = s.replace(old, old + '\n#include <QMessageBox>\n#include <QInputDialog>\n#include <QProgressDialog>')
-          old = '''                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
-                              return;
-                          }'''
-          # Match indentation literally as it appears in the source.
-          old = '                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {\n                    return;\n                }'
-          new = '''                if (auto* popup = QApplication::activePopupWidget()) {
-                              QCoreApplication::postEvent(popup, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
-                              return;
-                          }
-                          if (auto* modal = QApplication::activeModalWidget()) {
-                              // Do not feed navigation into controller-binding or emulation dialogs.
-                              const bool message = qobject_cast<QMessageBox*>(modal) != nullptr;
-                              const bool input = qobject_cast<QInputDialog*>(modal) != nullptr;
-                              const bool progress = qobject_cast<QProgressDialog*>(modal) != nullptr;
-                              if (message || input || (progress && key == Qt::Key_Escape)) {
-                                  QWidget* target = QApplication::focusWidget();
-                                  if (!target || (target != modal && !modal->isAncestorOf(target)))
-                                      target = modal;
-                                  Qt::KeyboardModifiers modifiers = Qt::NoModifier;
-                                  auto dialog_key = key;
-                                  if (message && (key == Qt::Key_Left || key == Qt::Key_Up)) {
-                                      dialog_key = Qt::Key_Backtab;
-                                      modifiers = Qt::ShiftModifier;
-                                  } else if (message && (key == Qt::Key_Right || key == Qt::Key_Down)) {
-                                      dialog_key = Qt::Key_Tab;
-                                  }
-                                  QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, dialog_key, modifiers));
-                              }
-                              return;
-                          }'''
-          if s.count(old) != 1:
-              raise SystemExit("Desktop dialog navigation anchor changed")
-          p.write_text(s.replace(old, new))
+          includes = "#include <QApplication>\n#include <QAbstractButton>\n#include <QAbstractSlider>\n#include <QComboBox>\n#include <QLineEdit>\n#include <QMenuBar>\n#include <QProgressDialog>\n#include <QSpinBox>\n#include <QTabBar>\n#include <QTimer>\n#include <array>\n#include <memory>\n#include <SDL3/SDL.h>"
+          if s.count('#include <QApplication>') != 1:
+              raise SystemExit("Desktop navigation includes changed")
+          s = s.replace('#include <QApplication>', includes)
+          first = "    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,\n            [this](Qt::Key key) {"
+          last = "    connect(item_model, &GameListModel::PopulatingCompleted"
+          if s.count(first) != 1 or s.count(last) != 1:
+              raise SystemExit("Desktop navigation signal anchors changed")
+          begin, end = s.index(first), s.index(last)
+          old = s[begin:end]
+          context_start = old.index("            if (system.IsPoweredOn() || !isActiveWindow()")
+          context_end = old.index("        },\n        Qt::QueuedConnection);", context_start)
+          context_body = old[context_start:context_end]
+          new = "    // Frontend navigation must not depend on a guest Npad assignment.\n    auto navigate = [this](Qt::Key key) {\n        if (system.IsPoweredOn() || QWidget::keyboardGrabber()) {\n            return;\n        }\n        auto send = [](QWidget* target, Qt::Key k,\n                       Qt::KeyboardModifiers mods = Qt::NoModifier) {\n            if (!target || !target->isEnabled()) {\n                return;\n            }\n            QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, k, mods));\n            QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, mods));\n        };\n        if (auto* popup = QApplication::activePopupWidget()) {\n            send(popup, key == Qt::Key_Enter ? Qt::Key_Return : key);\n            return;\n        }\n        if (auto* modal = QApplication::activeModalWidget()) {\n            QWidget* target = QApplication::focusWidget();\n            if (!target || (target != modal && !modal->isAncestorOf(target))) {\n                target = modal;\n            }\n            if (qobject_cast<QProgressDialog*>(modal) && key != Qt::Key_Escape) {\n                return;\n            }\n            if (key == Qt::Key_Escape) {\n                send(modal, key);\n            } else if (key == Qt::Key_Enter) {\n                send(target, qobject_cast<QAbstractButton*>(target) ? Qt::Key_Space\n                                                                    : Qt::Key_Return);\n            } else if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {\n                send(target, key, key == Qt::Key_Backtab ? Qt::ShiftModifier : Qt::NoModifier);\n            } else if (qobject_cast<QAbstractItemView*>(target) ||\n                       qobject_cast<QComboBox*>(target) ||\n                       qobject_cast<QAbstractSlider*>(target) ||\n                       qobject_cast<QTabBar*>(target) ||\n                       qobject_cast<QLineEdit*>(target) ||\n                       qobject_cast<QSpinBox*>(target)) {\n                send(target, key);\n            } else {\n                const bool back = key == Qt::Key_Up || key == Qt::Key_Left;\n                send(target, back ? Qt::Key_Backtab : Qt::Key_Tab,\n                     back ? Qt::ShiftModifier : Qt::NoModifier);\n            }\n            return;\n        }\n        if (!isActiveWindow() && QApplication::activeWindow() != main_window &&\n            QApplication::applicationState() != Qt::ApplicationActive) {\n            return;\n        }\n        if (key == Qt::Key_F10) {\n            auto* bar = main_window->menuBar();\n            if (bar && bar->isVisible()) {\n                for (auto* action : bar->actions()) {\n                    if (action->isEnabled() && action->isVisible() && action->menu()) {\n                        bar->setFocus();\n                        bar->setActiveAction(action);\n                        break;\n                    }\n                }\n            }\n            return;\n        }\n        if (auto* bar = qobject_cast<QMenuBar*>(QApplication::focusWidget())) {\n            if (key != Qt::Key_Escape) {\n                send(bar, key == Qt::Key_Enter ? Qt::Key_Return : key);\n                return;\n            }\n        }\n        if (!m_currentView || !m_currentView->isEnabled() ||\n            key == Qt::Key_Tab || key == Qt::Key_Backtab) {\n            return;\n        }\n        m_currentView->setFocus();\n        if (!m_currentView->currentIndex().isValid() && m_currentView->model() &&\n            m_currentView->model()->rowCount(m_currentView->rootIndex()) > 0) {\n            m_currentView->setCurrentIndex(\n                m_currentView->model()->index(0, 0, m_currentView->rootIndex()));\n            if (key == Qt::Key_Up || key == Qt::Key_Down ||\n                key == Qt::Key_Left || key == Qt::Key_Right) {\n                return;\n            }\n        }\n        send(m_currentView, key);\n    };\n\n    auto context_menu = [this] {\n" + context_body + "    };\n\n    // Prefer SDL for desktop UI, retaining the emulated HID route if SDL has no pad.\n    auto sdl_active = std::make_shared<bool>(false);\n    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,\n            [navigate, sdl_active](Qt::Key key) {\n                if (!*sdl_active) {\n                    navigate(key);\n                }\n            }, Qt::QueuedConnection);\n    connect(controller_navigation, &ControllerNavigation::TriggerContextMenu, this,\n            [context_menu, sdl_active] {\n                if (!*sdl_active) {\n                    context_menu();\n                }\n            }, Qt::QueuedConnection);\n\n    auto* navigation_timer = new QTimer(this);\n    navigation_timer->setInterval(40);\n    connect(navigation_timer, &QTimer::timeout, this,\n            [this, navigate, context_menu, sdl_active,\n             previous = std::array<bool, 10>{}, primed = false]() mutable {\n                if (system.IsPoweredOn() || !Settings::values.controller_navigation ||\n                    !SDL_WasInit(SDL_INIT_GAMEPAD)) {\n                    primed = false;\n                    *sdl_active = false;\n                    return;\n                }\n                std::array<bool, 10> held{};\n                bool found = false;\n                SDL_LockJoysticks();\n                int count = 0;\n                SDL_JoystickID* ids = SDL_GetGamepads(&count);\n                for (int i = 0; ids && i < count; ++i) {\n                    SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);\n                    const bool borrowed = pad != nullptr;\n                    if (!pad) {\n                        pad = SDL_OpenGamepad(ids[i]);\n                    }\n                    if (!pad) {\n                        continue;\n                    }\n                    found = true;\n                    const auto button = [pad](SDL_GamepadButton b) {\n                        return SDL_GetGamepadButton(pad, b);\n                    };\n                    const auto x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);\n                    const auto y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);\n                    held[0] |= button(SDL_GAMEPAD_BUTTON_DPAD_UP) || y < -18000;\n                    held[1] |= button(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || y > 18000;\n                    held[2] |= button(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || x < -18000;\n                    held[3] |= button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || x > 18000;\n                    held[4] |= button(SDL_GAMEPAD_BUTTON_SOUTH);\n                    held[5] |= button(SDL_GAMEPAD_BUTTON_EAST);\n                    held[6] |= button(SDL_GAMEPAD_BUTTON_START);\n                    held[7] |= button(SDL_GAMEPAD_BUTTON_BACK);\n                    held[8] |= button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);\n                    held[9] |= button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);\n                    if (!borrowed) {\n                        SDL_CloseGamepad(pad);\n                    }\n                }\n                SDL_free(ids);\n                SDL_UnlockJoysticks();\n                *sdl_active = found;\n                if (!found || !primed || QWidget::keyboardGrabber() ||\n                    (!QApplication::activeWindow() &&\n                     QApplication::applicationState() != Qt::ApplicationActive)) {\n                    previous = held;\n                    primed = found;\n                    return;\n                }\n                const std::array<Qt::Key, 10> keys{\n                    Qt::Key_Up, Qt::Key_Down, Qt::Key_Left, Qt::Key_Right,\n                    Qt::Key_Enter, Qt::Key_Escape, Qt::Key_F10, Qt::Key_unknown,\n                    Qt::Key_Backtab, Qt::Key_Tab};\n                const auto before = previous;\n                previous = held;\n                for (std::size_t i = 0; i < held.size(); ++i) {\n                    if (held[i] && !before[i]) {\n                        if (i == 7) {\n                            context_menu();\n                        } else {\n                            navigate(keys[i]);\n                        }\n                        break;\n                    }\n                }\n            });\n    navigation_timer->start();\n\n"
+          s = s[:begin] + new + s[end:]
+          p.write_text(s)
           PY
           git diff --check
           git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp src/yuzu/main_window.cpp src/yuzu/game/game_list.cpp
@@ -1388,43 +1367,22 @@ jobs:
           p.write_text(s.replace(old, new))
           p = Path("src/yuzu/game/game_list.cpp")
           s = p.read_text()
-          old = '#include <QApplication>'
-          if s.count(old) != 1:
-              raise SystemExit("Desktop dialog navigation includes changed")
-          s = s.replace(old, old + '\n#include <QMessageBox>\n#include <QInputDialog>\n#include <QProgressDialog>')
-          old = '''                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
-                              return;
-                          }'''
-          # Match indentation literally as it appears in the source.
-          old = '                if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {\n                    return;\n                }'
-          new = '''                if (auto* popup = QApplication::activePopupWidget()) {
-                              QCoreApplication::postEvent(popup, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
-                              return;
-                          }
-                          if (auto* modal = QApplication::activeModalWidget()) {
-                              // Do not feed navigation into controller-binding or emulation dialogs.
-                              const bool message = qobject_cast<QMessageBox*>(modal) != nullptr;
-                              const bool input = qobject_cast<QInputDialog*>(modal) != nullptr;
-                              const bool progress = qobject_cast<QProgressDialog*>(modal) != nullptr;
-                              if (message || input || (progress && key == Qt::Key_Escape)) {
-                                  QWidget* target = QApplication::focusWidget();
-                                  if (!target || (target != modal && !modal->isAncestorOf(target)))
-                                      target = modal;
-                                  Qt::KeyboardModifiers modifiers = Qt::NoModifier;
-                                  auto dialog_key = key;
-                                  if (message && (key == Qt::Key_Left || key == Qt::Key_Up)) {
-                                      dialog_key = Qt::Key_Backtab;
-                                      modifiers = Qt::ShiftModifier;
-                                  } else if (message && (key == Qt::Key_Right || key == Qt::Key_Down)) {
-                                      dialog_key = Qt::Key_Tab;
-                                  }
-                                  QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, dialog_key, modifiers));
-                              }
-                              return;
-                          }'''
-          if s.count(old) != 1:
-              raise SystemExit("Desktop dialog navigation anchor changed")
-          p.write_text(s.replace(old, new))
+          includes = "#include <QApplication>\n#include <QAbstractButton>\n#include <QAbstractSlider>\n#include <QComboBox>\n#include <QLineEdit>\n#include <QMenuBar>\n#include <QProgressDialog>\n#include <QSpinBox>\n#include <QTabBar>\n#include <QTimer>\n#include <array>\n#include <memory>\n#include <SDL3/SDL.h>"
+          if s.count('#include <QApplication>') != 1:
+              raise SystemExit("Desktop navigation includes changed")
+          s = s.replace('#include <QApplication>', includes)
+          first = "    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,\n            [this](Qt::Key key) {"
+          last = "    connect(item_model, &GameListModel::PopulatingCompleted"
+          if s.count(first) != 1 or s.count(last) != 1:
+              raise SystemExit("Desktop navigation signal anchors changed")
+          begin, end = s.index(first), s.index(last)
+          old = s[begin:end]
+          context_start = old.index("            if (system.IsPoweredOn() || !isActiveWindow()")
+          context_end = old.index("        },\n        Qt::QueuedConnection);", context_start)
+          context_body = old[context_start:context_end]
+          new = "    // Frontend navigation must not depend on a guest Npad assignment.\n    auto navigate = [this](Qt::Key key) {\n        if (system.IsPoweredOn() || QWidget::keyboardGrabber()) {\n            return;\n        }\n        auto send = [](QWidget* target, Qt::Key k,\n                       Qt::KeyboardModifiers mods = Qt::NoModifier) {\n            if (!target || !target->isEnabled()) {\n                return;\n            }\n            QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, k, mods));\n            QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, mods));\n        };\n        if (auto* popup = QApplication::activePopupWidget()) {\n            send(popup, key == Qt::Key_Enter ? Qt::Key_Return : key);\n            return;\n        }\n        if (auto* modal = QApplication::activeModalWidget()) {\n            QWidget* target = QApplication::focusWidget();\n            if (!target || (target != modal && !modal->isAncestorOf(target))) {\n                target = modal;\n            }\n            if (qobject_cast<QProgressDialog*>(modal) && key != Qt::Key_Escape) {\n                return;\n            }\n            if (key == Qt::Key_Escape) {\n                send(modal, key);\n            } else if (key == Qt::Key_Enter) {\n                send(target, qobject_cast<QAbstractButton*>(target) ? Qt::Key_Space\n                                                                    : Qt::Key_Return);\n            } else if (key == Qt::Key_Tab || key == Qt::Key_Backtab) {\n                send(target, key, key == Qt::Key_Backtab ? Qt::ShiftModifier : Qt::NoModifier);\n            } else if (qobject_cast<QAbstractItemView*>(target) ||\n                       qobject_cast<QComboBox*>(target) ||\n                       qobject_cast<QAbstractSlider*>(target) ||\n                       qobject_cast<QTabBar*>(target) ||\n                       qobject_cast<QLineEdit*>(target) ||\n                       qobject_cast<QSpinBox*>(target)) {\n                send(target, key);\n            } else {\n                const bool back = key == Qt::Key_Up || key == Qt::Key_Left;\n                send(target, back ? Qt::Key_Backtab : Qt::Key_Tab,\n                     back ? Qt::ShiftModifier : Qt::NoModifier);\n            }\n            return;\n        }\n        if (!isActiveWindow() && QApplication::activeWindow() != main_window &&\n            QApplication::applicationState() != Qt::ApplicationActive) {\n            return;\n        }\n        if (key == Qt::Key_F10) {\n            auto* bar = main_window->menuBar();\n            if (bar && bar->isVisible()) {\n                for (auto* action : bar->actions()) {\n                    if (action->isEnabled() && action->isVisible() && action->menu()) {\n                        bar->setFocus();\n                        bar->setActiveAction(action);\n                        break;\n                    }\n                }\n            }\n            return;\n        }\n        if (auto* bar = qobject_cast<QMenuBar*>(QApplication::focusWidget())) {\n            if (key != Qt::Key_Escape) {\n                send(bar, key == Qt::Key_Enter ? Qt::Key_Return : key);\n                return;\n            }\n        }\n        if (!m_currentView || !m_currentView->isEnabled() ||\n            key == Qt::Key_Tab || key == Qt::Key_Backtab) {\n            return;\n        }\n        m_currentView->setFocus();\n        if (!m_currentView->currentIndex().isValid() && m_currentView->model() &&\n            m_currentView->model()->rowCount(m_currentView->rootIndex()) > 0) {\n            m_currentView->setCurrentIndex(\n                m_currentView->model()->index(0, 0, m_currentView->rootIndex()));\n            if (key == Qt::Key_Up || key == Qt::Key_Down ||\n                key == Qt::Key_Left || key == Qt::Key_Right) {\n                return;\n            }\n        }\n        send(m_currentView, key);\n    };\n\n    auto context_menu = [this] {\n" + context_body + "    };\n\n    // Prefer SDL for desktop UI, retaining the emulated HID route if SDL has no pad.\n    auto sdl_active = std::make_shared<bool>(false);\n    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,\n            [navigate, sdl_active](Qt::Key key) {\n                if (!*sdl_active) {\n                    navigate(key);\n                }\n            }, Qt::QueuedConnection);\n    connect(controller_navigation, &ControllerNavigation::TriggerContextMenu, this,\n            [context_menu, sdl_active] {\n                if (!*sdl_active) {\n                    context_menu();\n                }\n            }, Qt::QueuedConnection);\n\n    auto* navigation_timer = new QTimer(this);\n    navigation_timer->setInterval(40);\n    connect(navigation_timer, &QTimer::timeout, this,\n            [this, navigate, context_menu, sdl_active,\n             previous = std::array<bool, 10>{}, primed = false]() mutable {\n                if (system.IsPoweredOn() || !Settings::values.controller_navigation ||\n                    !SDL_WasInit(SDL_INIT_GAMEPAD)) {\n                    primed = false;\n                    *sdl_active = false;\n                    return;\n                }\n                std::array<bool, 10> held{};\n                bool found = false;\n                SDL_LockJoysticks();\n                int count = 0;\n                SDL_JoystickID* ids = SDL_GetGamepads(&count);\n                for (int i = 0; ids && i < count; ++i) {\n                    SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);\n                    const bool borrowed = pad != nullptr;\n                    if (!pad) {\n                        pad = SDL_OpenGamepad(ids[i]);\n                    }\n                    if (!pad) {\n                        continue;\n                    }\n                    found = true;\n                    const auto button = [pad](SDL_GamepadButton b) {\n                        return SDL_GetGamepadButton(pad, b);\n                    };\n                    const auto x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);\n                    const auto y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);\n                    held[0] |= button(SDL_GAMEPAD_BUTTON_DPAD_UP) || y < -18000;\n                    held[1] |= button(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || y > 18000;\n                    held[2] |= button(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || x < -18000;\n                    held[3] |= button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || x > 18000;\n                    held[4] |= button(SDL_GAMEPAD_BUTTON_SOUTH);\n                    held[5] |= button(SDL_GAMEPAD_BUTTON_EAST);\n                    held[6] |= button(SDL_GAMEPAD_BUTTON_START);\n                    held[7] |= button(SDL_GAMEPAD_BUTTON_BACK);\n                    held[8] |= button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);\n                    held[9] |= button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);\n                    if (!borrowed) {\n                        SDL_CloseGamepad(pad);\n                    }\n                }\n                SDL_free(ids);\n                SDL_UnlockJoysticks();\n                *sdl_active = found;\n                if (!found || !primed || QWidget::keyboardGrabber() ||\n                    (!QApplication::activeWindow() &&\n                     QApplication::applicationState() != Qt::ApplicationActive)) {\n                    previous = held;\n                    primed = found;\n                    return;\n                }\n                const std::array<Qt::Key, 10> keys{\n                    Qt::Key_Up, Qt::Key_Down, Qt::Key_Left, Qt::Key_Right,\n                    Qt::Key_Enter, Qt::Key_Escape, Qt::Key_F10, Qt::Key_unknown,\n                    Qt::Key_Backtab, Qt::Key_Tab};\n                const auto before = previous;\n                previous = held;\n                for (std::size_t i = 0; i < held.size(); ++i) {\n                    if (held[i] && !before[i]) {\n                        if (i == 7) {\n                            context_menu();\n                        } else {\n                            navigate(keys[i]);\n                        }\n                        break;\n                    }\n                }\n            });\n    navigation_timer->start();\n\n"
+          s = s[:begin] + new + s[end:]
+          p.write_text(s)
           PY
           git diff --check
           git diff -- src/common/settings.h src/yuzu/util/controller_navigation.cpp src/yuzu/main_window.cpp src/yuzu/game/game_list.cpp
@@ -1920,7 +1878,7 @@ jobs:
 
           NexDen branding: ND v1
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
-          Desktop controls: Modern Console automatic assignment and one-time migration v2
+          Desktop controls: SDL frontend navigation with independent game input v3
           Desktop updater: architecture-aware and immutable release selection v3
           Airplane mode: off on global and per-game config load v1
 
