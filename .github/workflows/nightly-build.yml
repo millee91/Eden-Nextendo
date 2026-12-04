@@ -106,7 +106,8 @@ jobs:
             gh release view "$combined" --json body --jq .body > "$RUNNER_TEMP/combined-notes.txt"
             if ! grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/combined-notes.txt" ||
                ! grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/combined-notes.txt" ||
-               ! grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/combined-notes.txt"; then
+               ! grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/combined-notes.txt" ||
+               ! grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/combined-notes.txt"; then
               echo "publish=true" >> "$GITHUB_OUTPUT"
               echo "android=true" >> "$GITHUB_OUTPUT"
               echo "steamdeck=true" >> "$GITHUB_OUTPUT"
@@ -114,7 +115,7 @@ jobs:
               echo "armada_backfill=false" >> "$GITHUB_OUTPUT"
               echo "android_legacy=false" >> "$GITHUB_OUTPUT"
               echo "steamdeck_legacy=false" >> "$GITHUB_OUTPUT"
-              echo "Compatibility and desktop controller refresh; publish only after all three builds succeed." >> "$GITHUB_STEP_SUMMARY"
+              echo "Compatibility, controller and desktop updater refresh; publish only after all three builds succeed." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -1842,6 +1843,7 @@ jobs:
           NexDen branding: ND v1
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
           Desktop controls: Modern Console automatic assignment v1
+          Desktop updater: architecture-aware v2
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
           - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
@@ -1890,7 +1892,8 @@ jobs:
               gh release view "$tag" --json body --jq .body > "$RUNNER_TEMP/old-release-notes.txt"
               if grep -Fxq 'NexDen branding: ND v1' "$RUNNER_TEMP/old-release-notes.txt" &&
                  grep -Fxq 'Game TLS: DEN2 redirect compatibility v2 (all platforms)' "$RUNNER_TEMP/old-release-notes.txt" &&
-                 grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/old-release-notes.txt"; then
+                 grep -Fxq 'Desktop controls: Modern Console automatic assignment v1' "$RUNNER_TEMP/old-release-notes.txt" &&
+                 grep -Fxq 'Desktop updater: architecture-aware v2' "$RUNNER_TEMP/old-release-notes.txt"; then
                 echo "::error::Existing fully refreshed release must not be overwritten"
                 exit 1
               fi
