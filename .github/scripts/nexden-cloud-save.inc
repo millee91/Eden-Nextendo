@@ -560,6 +560,11 @@ std::string CloudAutoBegin(const std::string& title, const std::filesystem::path
     }
 }
 
+bool CloudAutoHasSession() {
+    std::unique_lock lock{cloud_save_mutex, std::try_to_lock};
+    return lock.owns_lock() && cloud_auto.has_value();
+}
+
 void CloudAutoCancel() {
     std::lock_guard lock{cloud_save_mutex};
     cloud_auto.reset();
