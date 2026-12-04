@@ -447,6 +447,9 @@ jobs:
           set -euxo pipefail
           mkdir -p artifacts AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps "$RUNNER_TEMP/deploy"
           install -m 755 build/bin/eden AppDir/usr/bin/eden
+          # Fedora emits modern ELF RELR relocations; use Fedora LLVM, never the older bundled GNU strip.
+          llvm-strip --strip-debug AppDir/usr/bin/eden
+          export NO_STRIP=1
           cp dist/dev.eden_emu.eden.svg AppDir/usr/share/icons/hicolor/scalable/apps/eden-nextendo.svg
           cp dist/dev.eden_emu.eden.svg AppDir/eden-nextendo.svg
           cat > AppDir/usr/share/applications/eden-nextendo.desktop <<'EOF'
@@ -474,6 +477,9 @@ jobs:
           chmod +x ./*.AppImage
           export PATH="$PWD:$PATH"
           cd "$GITHUB_WORKSPACE"
+          # The Qt deployment plugin supports explicit extra platform plugins.
+          export EXTRA_PLATFORM_PLUGINS="$(find "$FEDORA_QT_PLUGINS/platforms" -maxdepth 1 -name '*wayland*.so' -printf '%f\n' | sort | sed 's/^lib//;s/\.so$//' | paste -sd ';' -)"
+          test -n "$EXTRA_PLATFORM_PLUGINS"
           linuxdeploy-aarch64.AppImage --appdir AppDir --executable AppDir/usr/bin/eden --desktop-file AppDir/eden-nextendo.desktop --icon-file AppDir/eden-nextendo.svg --plugin qt
           # Include native Wayland platform and shell plugins.
           for category in platforms wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
@@ -674,6 +680,14 @@ jobs:
         with:
           path: .cache/cpm
           key: ${{ steps.cpm.outputs.cache-primary-key }}
+      - name: Preserve successfully compiled executable for packaging diagnostics
+        if: failure() && hashFiles('build/bin/eden') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: armada-fedora44-compiled-private
+          path: build/bin/eden
+          retention-days: 3
+          if-no-files-found: warn
       - name: Save Linux build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
