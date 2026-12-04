@@ -14,6 +14,8 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -24,12 +26,17 @@ object NexDenUpdater {
     private val token = String(Base64.decode("@TOKEN@", Base64.DEFAULT), Charsets.UTF_8)
     private val http = OkHttpClient.Builder()
         .followSslRedirects(false)
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
+    private val metadataHttp = http.newBuilder()
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val busy = AtomicBoolean(false)
 
-    private fun request(url: String, binary: Boolean = false) =
-        http.newCall(Request.Builder().url(url)
+    private fun request(url: String, binary: Boolean = false, download: Boolean = false) =
+        (if (download) http else metadataHttp).newCall(Request.Builder().url(url)
             .header("Authorization", "Bearer " + token)
             .header("Accept", if (binary) "application/octet-stream" else "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
@@ -40,7 +47,17 @@ object NexDenUpdater {
             check(response.isSuccessful) { "GitHub HTTP " + response.code }
             val body = response.body ?: error("Empty response")
             check(body.contentLength() <= 2_000_000L) { "Unexpected metadata size" }
-            body.string()
+            body.byteStream().use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    check(output.size() + count <= 2_000_000) { "Unexpected metadata size" }
+                    output.write(buffer, 0, count)
+                }
+                output.toString(Charsets.UTF_8.name())
+            }
         }
 
     private data class Update(val tag: String, val id: Long, val size: Long, val hash: String)
@@ -55,21 +72,25 @@ object NexDenUpdater {
     }
 
     private fun latest(): Update? {
-        val releases = JSONArray(text(api + "/releases?per_page=100"))
+        val releases = JSONArray(text(api + "/releases?per_page=10"))
         var newest: JSONObject? = null
+        var newestRun = 0L
+        val tagPattern = Regex("nightly-v([0-9]+)\\\\.[0-9a-f]{10}-r3")
         for (i in 0 until releases.length()) {
             val r = releases.getJSONObject(i)
-            if (!r.getBoolean("draft") &&
-                r.getString("tag_name").matches(Regex("nightly-v[0-9]+\\.[0-9a-f]{10}-r3")) &&
-                (newest == null || r.getString("published_at") > newest.getString("published_at"))) {
-                newest = r
-            }
+            val run = tagPattern.matchEntire(r.getString("tag_name"))
+                ?.groupValues?.get(1)?.toLongOrNull() ?: continue
+            if (r.getBoolean("draft") || run <= newestRun) continue
+            if (runCatching { asset(r, "update.json"); asset(r, assetName) }.isFailure) continue
+            newestRun = run
+            newest = r
         }
         val release = newest ?: return null
         val manifestId = asset(release, "update.json").getLong("id")
         val manifest = JSONObject(text(api + "/releases/assets/" + manifestId, true))
         check(manifest.getString("tag") == release.getString("tag_name")) { "Release metadata mismatch" }
-        if (manifest.getLong("build") <= build) return null
+        val platformBuild = manifest.optJSONObject("platform_builds")?.optLong(assetName, manifest.getLong("build")) ?: manifest.getLong("build")
+        if (platformBuild <= build) return null
         val apk = asset(release, assetName)
         val hash = manifest.getJSONObject("sha256").getString(assetName)
         check(hash.matches(Regex("[0-9a-f]{64}"))) { "Invalid checksum" }
@@ -79,12 +100,12 @@ object NexDenUpdater {
     }
 
     private fun download(activity: Activity, update: Update): File {
-        val file = File(activity.cacheDir, "nexden-update.apk")
-        file.delete()
+        check(activity.cacheDir.usableSpace >= update.size) { "Not enough free storage for the update" }
+        val file = File.createTempFile("nexden-update-", ".apk", activity.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var count = 0L
-            request(api + "/releases/assets/" + update.id, true).use { response ->
+            request(api + "/releases/assets/" + update.id, true, download = true).use { response ->
                 check(response.isSuccessful) { "Download HTTP " + response.code }
                 val body = response.body ?: error("Empty APK")
                 body.byteStream().use { input ->
@@ -130,14 +151,17 @@ object NexDenUpdater {
     }
 
     private fun <T> work(activity: Activity, title: String, task: () -> T, done: (T) -> Unit) {
+        if (!busy.compareAndSet(false, true)) return
         val dialog = AlertDialog.Builder(activity).setTitle(title)
             .setMessage("Please keep NexDen open.").setCancelable(false).show()
         Thread {
             val result = runCatching(task)
             activity.runOnUiThread {
+                busy.set(false)
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     dialog.dismiss()
-                    result.fold(done) { message(activity, it.message?.take(200) ?: "Update failed") }
+                    runCatching { result.fold(done) { message(activity, it.message?.take(200) ?: "Update failed") } }
+                        .onFailure { message(activity, it.message?.take(200) ?: "Update failed") }
                 }
             }
         }.start()
