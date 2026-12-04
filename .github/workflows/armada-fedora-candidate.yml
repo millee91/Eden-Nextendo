@@ -425,6 +425,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_CXX_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DCMAKE_C_FLAGS="-march=armv8.2-a+lse+rcpc+dotprod+fp16 -mtune=cortex-a715 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
             -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
