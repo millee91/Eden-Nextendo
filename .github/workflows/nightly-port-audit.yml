@@ -1,4 +1,4 @@
-name: Nightly upstream and unified port audit
+name: Nightly upstream and platform port audit
 on:
   workflow_dispatch:
   schedule:
@@ -13,40 +13,44 @@ concurrency:
   cancel-in-progress: false
 jobs:
   audit:
+    name: Audit ${{ matrix.platform }} port against upstream
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Android
+            port: 9eb8db12434985d16a75a249bd318bd7b26935a3
+          - platform: Linux (Steam Deck and ArmadaOS)
+            port: 82e5fd8ca05b7053be64e763bea1fd60b6fac41b
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9eb8db12434985d16a75a249bd318bd7b26935a3
+          ref: ${{ matrix.port }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify upstream and reconcile existing platform changes
+      - name: Verify upstream and apply reviewed platform port
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/report"
           report="$RUNNER_TEMP/report"
           base=1cd2ecd562c5679c3220129259b64d3f38b862cf
-          android=9eb8db12434985d16a75a249bd318bd7b26935a3
-          linux=82e5fd8ca05b7053be64e763bea1fd60b6fac41b
+          port="$(git rev-parse HEAD)"
           git remote add upstream https://git.eden-emu.dev/eden-emu/eden.git
           git fetch --no-tags upstream master
           git ls-remote --tags upstream > "$report/upstream-tags.txt"
           git merge-base --is-ancestor "$base" upstream/master
-          git merge-base --is-ancestor "$base" "$android"
-          git merge-base --is-ancestor "$base" "$linux"
-          git config user.name 'Nextendo audit'
-          git config user.email 'actions@users.noreply.github.com'
-          git merge --no-edit "$linux" > "$report/platform-merge.log" 2>&1 || { cat "$report/platform-merge.log"; exit 1; }
-          port="$(git rev-parse HEAD)"
-          git diff --stat "$base" "$port" > "$report/unified-stat.txt"
+          git merge-base --is-ancestor "$base" "$port"
+          git rev-parse "$port" > "$report/port-sha.txt"
+          git diff --stat "$base" "$port" > "$report/port-stat.txt"
           git rev-parse upstream/master > "$report/master-sha.txt"
           # Master is a diagnostic candidate, not proof of a published Nightly.
           # Merge dependency declarations and web target additions structurally; preserve upstream edits.
-          git diff --binary "$base" "$port" -- . ':!cpmfile.json' ':!src/web_service/CMakeLists.txt' > "$report/unified.patch"
+          git diff --binary "$base" "$port" -- . ':!cpmfile.json' ':!src/web_service/CMakeLists.txt' > "$report/platform.patch"
           git checkout --detach upstream/master
-          git apply --3way --index "$report/unified.patch" > "$report/apply.log" 2>&1 || { git diff --name-only --diff-filter=U > "$report/conflicts.txt"; cat "$report/apply.log"; exit 1; }
+          git apply --3way --index "$report/platform.patch" > "$report/apply.log" 2>&1 || { git diff --name-only --diff-filter=U > "$report/conflicts.txt"; cat "$report/apply.log"; exit 1; }
           python3 - "$base" "$port" <<'PY'
           import json, subprocess, sys
           from pathlib import Path
@@ -97,7 +101,7 @@ jobs:
           test -z "$(git ls-files -u)"
           # Mail-format patch contains intentional context spaces and signature delimiter.
           # Exempt only the exact reviewed blob; reject any changed version.
-          expected=$(git rev-parse "$android:.patch/httplib/0001-mingw.patch")
+          expected=$(git rev-parse "$port:.patch/httplib/0001-mingw.patch")
           actual=$(git rev-parse ":.patch/httplib/0001-mingw.patch")
           test "$expected" = "$actual"
           git diff --cached --check -- . ':!.patch/httplib/0001-mingw.patch'
@@ -106,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: nightly-port-audit
+          name: nightly-port-audit-${{ matrix.port }}
           path: ${{ runner.temp }}/report/
           retention-days: 7
           if-no-files-found: error
