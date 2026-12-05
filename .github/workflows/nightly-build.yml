@@ -968,7 +968,7 @@ jobs:
           # Authenticate metadata requests to avoid shared-runner anonymous API rate limits.
           # The token is used only for api.github.com, never for the asset download.
           gh api --method GET repos/Eden-CI/PGO/releases/latest > "$RUNNER_TEMP/eden-pgo-release.json"
-          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=znver2 -mtune=znver2", cxx_compat:"-fno-builtin-std-forward_like"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
+          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=x86-64-v3 -mtune=znver2", cxx_compat:"-fno-builtin-std-forward_like"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
           url="$(jq -er .url "$RUNNER_TEMP/steamdeck-pgo.json")"
           [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
           curl -fL --retry 5 --retry-all-errors -o "$profile" "$url"
@@ -1063,8 +1063,8 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib -fuse-ld=lld" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" -DCMAKE_MODULE_LINKER_FLAGS="-fuse-ld=lld" \
             -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DCMAKE_CXX_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fno-builtin-std-forward_like -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
-            -DCMAKE_C_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -mtune=znver2 -O3 -pipe -fno-builtin-std-forward_like -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_C_FLAGS="-march=x86-64-v3 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
             -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
@@ -1086,7 +1086,7 @@ jobs:
           assert core, "No core compile commands found"
           for entry in core:
               cmd = entry.get("command", " ".join(entry.get("arguments", [])))
-              for flag in ("-march=znver2", "-mtune=znver2", "-O3", "-fno-builtin-std-forward_like", "-fprofile-use=" + os.environ["EDEN_PGO_PROFILE"]):
+              for flag in ("-march=x86-64-v3", "-mtune=znver2", "-O3", "-fno-builtin-std-forward_like", "-fprofile-use=" + os.environ["EDEN_PGO_PROFILE"]):
                   assert flag in cmd, (entry["file"], flag)
               assert re.search(r"(?<!\S)-flto(?:=[^\s]+)?(?!\S)", cmd), (entry["file"], "LTO missing")
           print(f"Verified Zen 2 + O3 + PGO + LTO for {len(core)} core translation units")
@@ -1194,13 +1194,21 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/smoke-config"
           export XDG_DATA_HOME="$RUNNER_TEMP/smoke-data"
           export XDG_CACHE_HOME="$RUNNER_TEMP/smoke-cache"
+          lscpu | tee "$RUNNER_TEMP/steamdeck-smoke-cpu.log"
           env -u LD_LIBRARY_PATH QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" bash -euo pipefail -c '
             setsid "$1" > "$RUNNER_TEMP/linux-version.log" 2>&1 &
             pid=$!
-            trap "kill -- -$pid 2>/dev/null || true; wait $pid 2>/dev/null || true; cat \"$RUNNER_TEMP/linux-version.log\"" EXIT
+            cleanup() {
+              kill -- -"$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              cat "$RUNNER_TEMP/linux-version.log"
+            }
+            trap cleanup EXIT
             for i in $(seq 1 60); do
               if ! kill -0 "$pid" 2>/dev/null; then
-                echo "AppImage exited before showing the main window"
+                rc=0
+                wait "$pid" || rc=$?
+                echo "AppImage exited before showing the main window (exit status $rc)"
                 exit 1
               fi
               if window=$(xdotool search --onlyvisible --name "[Ee][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
@@ -1247,6 +1255,7 @@ jobs:
             ${{ runner.temp }}/linux-preflight.log
             ${{ runner.temp }}/linux-version.log
             ${{ runner.temp }}/steamdeck-pgo-profile.log
+            ${{ runner.temp }}/steamdeck-smoke-cpu.log
             ${{ runner.temp }}/steamdeck-pgo.json
           retention-days: 7
           if-no-files-found: warn
@@ -2014,7 +2023,7 @@ jobs:
           Airplane mode: off on global and per-game config load v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
-          - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage (LCD-focused Zen 2, Clang 22, official Eden PGO + LTO, system RADV).
+          - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage (LCD-focused Zen 2 tuning (x86-64-v3), Clang 22, official Eden PGO + LTO, system RADV).
           - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).
           ArmadaOS build environment: Fedora 44
           - SHA256SUMS.txt: checksums for all three installers.
