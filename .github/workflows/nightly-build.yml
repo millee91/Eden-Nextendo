@@ -282,6 +282,47 @@ jobs:
               raise SystemExit("Desktop About screen changed; review attribution integration")
           p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
           PY
+      - name: Apply NexDen Android launcher and in-app display names
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("src/android/app/build.gradle.kts")
+          s = p.read_text()
+          for old, new in (
+              ('mapOf("appNameBase" to "Eden-Nextendo")', 'mapOf("appNameBase" to "NexDen")'),
+              ('resValue("string", "app_name_suffixed", "Eden-Nextendo")', 'resValue("string", "app_name_suffixed", "NexDen")'),
+              ('resValue("string", "app_name", "Eden$suffix")', 'resValue("string", "app_name", "NexDen$suffix")'),
+          ):
+              if s.count(old) != 1:
+                  raise SystemExit(f"Android app label changed upstream: {old}")
+              s = s.replace(old, new)
+          p.write_text(s)
+          # Modify only human-readable resource values; preserve identifiers and notification channel ID.
+          names = {
+              "app_name", "app_notification_channel_name", "app_notification_channel_description",
+              "app_notification_running", "welcome_description", "select_games_folder_description",
+              "open_user_folder", "open_user_folder_description", "notification_no_directory_link",
+              "share_log_description", "share_gpu_log_description", "manage_yuzu_data",
+              "invalid_yuzu_backup", "log_filter_description", "driver_shader_wipe_dialog_message",
+              "nextendo_unconfigured",
+          }
+          res = Path("src/android/app/src/main/res")
+          for p in sorted(res.glob("values*/strings.xml")):
+              s = p.read_text()
+              def brand(m):
+                  if m.group(2) not in names:
+                      return m.group(0)
+                  value = re.sub(r"\bEden(?:-Nextendo)?\b", "NexDen", m.group(3))
+                  return m.group(1) + value + m.group(4)
+              new = re.sub(r'(<string\b[^>]*\bname="([^"]+)"[^>]*>)(.*?)(</string>)', brand, s, flags=re.S)
+              if new != s:
+                  p.write_text(new)
+          assert '<string name="app_name" translatable="false">NexDen</string>' in (res / "values/strings.xml").read_text()
+          PY
+          git diff --check
       - name: Restore reviewed Nextendo redirected-game TLS compatibility
         shell: bash
         run: |
@@ -482,7 +523,7 @@ jobs:
           test -n "$aapt"
           "$aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           grep -F "package: name='dev.eden.nextendo.experimental.relWithDebInfo'" "$RUNNER_TEMP/apk-badging.txt"
-          grep -Fx "application-label:'Eden-Nextendo'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "application-label:'NexDen'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "arm64-v8a" "$RUNNER_TEMP/apk-badging.txt"
           apksigner="$(dirname "$aapt")/apksigner"
           "$apksigner" verify --print-certs "$apk"
@@ -882,6 +923,59 @@ jobs:
               raise SystemExit("Desktop About screen changed; review attribution integration")
           p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
           PY
+      - name: Apply NexDen visible desktop name without changing application identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace_once(path, old, new):
+              s = path.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit(f"Desktop branding anchor changed: {path}: {old[:80]}")
+              path.write_text(s.replace(old, new))
+          # Keep Qt applicationName, organization, executable, desktop ID and config paths.
+          p = Path("src/yuzu/main.cpp")
+          replace_once(p, "    QApplication app(argc2, argv2);",
+                       '    QApplication app(argc2, argv2);\n    app.setApplicationDisplayName(QStringLiteral("NexDen"));')
+          for file, name in (("main_window.cpp", "window_title"), ("about_dialog.cpp", "yuzu_build_version")):
+              p = Path("src/yuzu") / file
+              replace_once(p, "std::string{Common::g_build_name}", 'std::string{"NexDen"}')
+              source = p.read_text()
+              prefix = f"    const auto {name} = override_build.empty() ? "
+              lines = [line for line in source.splitlines() if line.startswith(prefix)]
+              if len(lines) != 1:
+                  raise SystemExit(f"Desktop build title changed: {p}")
+              old = lines[0]
+              # A custom upstream title may use Eden; retain its version/build details.
+              new = old.replace("const auto", "auto", 1) + f'''
+                  if ({name}.starts_with("Eden-Nextendo")) {{
+                      {name}.replace(0, 13, "NexDen");
+                  }} else if ({name}.starts_with("Eden")) {{
+                      {name}.replace(0, 4, "NexDen");
+                  }} else if (!{name}.starts_with("NexDen")) {{
+                      {name} = "NexDen | " + {name};
+                  }}'''
+              replace_once(p, old, new)
+          p = Path("src/yuzu/main.ui")
+          for old, new in (("Open &amp;Eden Folders", "Open &amp;NexDen Folders"),
+                           ("&amp;About Eden", "&amp;About NexDen"),
+                           ("&amp;Eden Dependencies", "&amp;NexDen Dependencies")):
+              replace_once(p, old, new)
+          p = Path("src/yuzu/aboutdialog.ui")
+          replace_once(p, "<string>About Eden</string>", "<string>About NexDen</string>")
+          replace_once(p, "&gt;Eden&lt;/span&gt;", "&gt;NexDen&lt;/span&gt;")
+          replace_once(p, "Eden is an experimental open-source emulator", "NexDen is an experimental open-source emulator")
+          replace_once(p, "Eden is not affiliated with Nintendo", "NexDen is not affiliated with Nintendo")
+          p = Path("src/yuzu/main_window.cpp")
+          s = p.read_text()
+          s = s.replace('tr("Eden")', 'tr("NexDen")')
+          s = s.replace("Are you sure you want to close Eden?", "Are you sure you want to close NexDen?")
+          s = s.replace("has requested Eden to not exit.", "has requested NexDen to not exit.")
+          # Shortcut storage keys (e.g. Exit Eden) intentionally stay stable.
+          p.write_text(s)
+          PY
+          git diff --check
       - name: Restore reviewed Nextendo redirected-game TLS compatibility
         shell: bash
         run: |
@@ -1388,7 +1482,7 @@ jobs:
           cat > AppDir/usr/share/applications/eden-nextendo.desktop <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=Eden-Nextendo (Experimental)
+          Name=NexDen
           Exec=eden
           Icon=eden-nextendo
           Terminal=false
@@ -1487,16 +1581,16 @@ jobs:
                 echo "AppImage exited before showing the main window (exit status $rc)"
                 exit 1
               fi
-              if window=$(xdotool search --onlyvisible --name "[Ee][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
+              if window=$(xdotool search --onlyvisible --name "[Nn][Ee][Xx][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
                 xdotool getwindowname "$window"
                 sleep 3
                 kill -0 "$pid"
-                echo "Eden desktop window opened successfully"
+                echo "NexDen desktop window opened successfully"
                 exit 0
               fi
               sleep 1
             done
-            echo "Timed out waiting for Eden desktop window"
+            echo "Timed out waiting for NexDen desktop window"
             exit 1
           ' _ "$image"
       - name: Save verified Steam Deck online AppImage
@@ -1878,6 +1972,59 @@ jobs:
               raise SystemExit("Desktop About screen changed; review attribution integration")
           p.write_text(s.replace(old, old + "&lt;br /&gt;&lt;br /&gt;" + html.escape(credits)))
           PY
+      - name: Apply NexDen visible desktop name without changing application identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace_once(path, old, new):
+              s = path.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit(f"Desktop branding anchor changed: {path}: {old[:80]}")
+              path.write_text(s.replace(old, new))
+          # Keep Qt applicationName, organization, executable, desktop ID and config paths.
+          p = Path("src/yuzu/main.cpp")
+          replace_once(p, "    QApplication app(argc2, argv2);",
+                       '    QApplication app(argc2, argv2);\n    app.setApplicationDisplayName(QStringLiteral("NexDen"));')
+          for file, name in (("main_window.cpp", "window_title"), ("about_dialog.cpp", "yuzu_build_version")):
+              p = Path("src/yuzu") / file
+              replace_once(p, "std::string{Common::g_build_name}", 'std::string{"NexDen"}')
+              source = p.read_text()
+              prefix = f"    const auto {name} = override_build.empty() ? "
+              lines = [line for line in source.splitlines() if line.startswith(prefix)]
+              if len(lines) != 1:
+                  raise SystemExit(f"Desktop build title changed: {p}")
+              old = lines[0]
+              # A custom upstream title may use Eden; retain its version/build details.
+              new = old.replace("const auto", "auto", 1) + f'''
+                  if ({name}.starts_with("Eden-Nextendo")) {{
+                      {name}.replace(0, 13, "NexDen");
+                  }} else if ({name}.starts_with("Eden")) {{
+                      {name}.replace(0, 4, "NexDen");
+                  }} else if (!{name}.starts_with("NexDen")) {{
+                      {name} = "NexDen | " + {name};
+                  }}'''
+              replace_once(p, old, new)
+          p = Path("src/yuzu/main.ui")
+          for old, new in (("Open &amp;Eden Folders", "Open &amp;NexDen Folders"),
+                           ("&amp;About Eden", "&amp;About NexDen"),
+                           ("&amp;Eden Dependencies", "&amp;NexDen Dependencies")):
+              replace_once(p, old, new)
+          p = Path("src/yuzu/aboutdialog.ui")
+          replace_once(p, "<string>About Eden</string>", "<string>About NexDen</string>")
+          replace_once(p, "&gt;Eden&lt;/span&gt;", "&gt;NexDen&lt;/span&gt;")
+          replace_once(p, "Eden is an experimental open-source emulator", "NexDen is an experimental open-source emulator")
+          replace_once(p, "Eden is not affiliated with Nintendo", "NexDen is not affiliated with Nintendo")
+          p = Path("src/yuzu/main_window.cpp")
+          s = p.read_text()
+          s = s.replace('tr("Eden")', 'tr("NexDen")')
+          s = s.replace("Are you sure you want to close Eden?", "Are you sure you want to close NexDen?")
+          s = s.replace("has requested Eden to not exit.", "has requested NexDen to not exit.")
+          # Shortcut storage keys (e.g. Exit Eden) intentionally stay stable.
+          p.write_text(s)
+          PY
+          git diff --check
       - name: Restore reviewed Nextendo redirected-game TLS compatibility
         shell: bash
         run: |
@@ -2384,16 +2531,16 @@ jobs:
                 echo "AppImage exited before showing the main window"
                 exit 1
               fi
-              if window=$(xdotool search --onlyvisible --name "[Ee][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
+              if window=$(xdotool search --onlyvisible --name "[Nn][Ee][Xx][Dd][Ee][Nn]" 2>/dev/null | head -n 1) && [ -n "$window" ]; then
                 xdotool getwindowname "$window"
                 sleep 3
                 kill -0 "$pid"
-                echo "Eden desktop window opened successfully"
+                echo "NexDen desktop window opened successfully"
                 exit 0
               fi
               sleep 1
             done
-            echo "Timed out waiting for Eden desktop window"
+            echo "Timed out waiting for NexDen desktop window"
             exit 1
           ' _ "$image"
       - name: Verify native Qt Wayland launch on Fedora headless compositor
@@ -2543,7 +2690,7 @@ jobs:
           cat > release-notes.md <<EOF
           Private experimental NexDen Nightly (Eden fork). Choose your platform in Assets:
 
-          NexDen branding: ND v1
+          NexDen branding: ND v2 (launcher and in-app names)
           Game TLS: DEN2 redirect compatibility v2 (all platforms)
           Desktop controls: SDL frontend navigation with independent game input v3
           Desktop updater: architecture-aware and immutable release selection v3
