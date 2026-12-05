@@ -539,10 +539,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache-linux
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_MAXSIZE: 2G
-      CCACHE_COMPILERCHECK: content
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
@@ -862,14 +858,21 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          # Match the LLVM major version already used by the ArmadaOS PGO build.
+          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          test "$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 0644 "$RUNNER_TEMP/llvm.asc" /usr/share/keyrings/nexden-llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/nexden-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/nexden-llvm.list
           sudo apt-get update
-          sudo apt-get install -y clang-19 clang-tools-19 lld-19 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
+          sudo apt-get install -y clang-22 clang-tools-22 lld-22 llvm-22 g++-14 ninja-build ccache autoconf automake libtool pkg-config nasm python3-venv curl file patchelf desktop-file-utils squashfs-tools xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-cursor0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb-util1 libxcb-xinput0 libx11-xcb1 libxrender1 libxext-dev libxkbcommon-x11-0 libxkbcommon-dev mesa-common-dev liblz4-dev libzstd-dev libssl-dev zlib1g-dev libva-dev libvdpau-dev libvulkan-dev libusb-1.0-0-dev libopus-dev libasound2-dev libwayland-dev libdrm-dev libx11-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev libxss-dev libxtst-dev libxinerama-dev libxrender-dev libfribidi-dev libthai-dev libjack-dev libsndio-dev libpipewire-0.3-dev libdecor-0-dev liburing-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev wayland-protocols
           python3 -m venv "$RUNNER_TEMP/eden-tools"
           "$RUNNER_TEMP/eden-tools/bin/pip" install 'cmake==3.31.6' 'aqtinstall==3.3.0'
           echo "$RUNNER_TEMP/eden-tools/bin" >> "$GITHUB_PATH"
-          echo "CC=clang-19" >> "$GITHUB_ENV"
-          echo "CXX=clang++-19" >> "$GITHUB_ENV"
-          clang++-19 --version
+          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+          echo "CC=clang-22" >> "$GITHUB_ENV"
+          echo "CXX=clang++-22" >> "$GITHUB_ENV"
+          clang++-22 --version
+          llvm-profdata-22 --version
       - name: Discover and validate software Vulkan driver before compilation
         shell: bash
         run: |
@@ -924,14 +927,25 @@ jobs:
           nm -D "$RUNNER_TEMP/libva-prefix/lib/libva.so.2" > "$RUNNER_TEMP/libva-symbols.txt"
           grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/libva-symbols.txt"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libva-prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Restore Linux compiler cache
-        id: cc
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache-linux
-          key: eden-linux-ccache-noble-clang19-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            eden-linux-ccache-noble-clang19-v1-
+      - name: Fetch and validate official Eden PGO profile (Steam Deck LCD)
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile="$RUNNER_TEMP/eden.profdata"
+          curl -fsSL --retry 5 --retry-all-errors 'https://api.github.com/repos/Eden-CI/PGO/releases/latest' > "$RUNNER_TEMP/eden-pgo-release.json"
+          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=znver2 -mtune=znver2"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
+          url="$(jq -er .url "$RUNNER_TEMP/steamdeck-pgo.json")"
+          [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
+          curl -fL --retry 5 --retry-all-errors -o "$profile" "$url"
+          printf '%s  %s\n' "$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/steamdeck-pgo.json")" "$profile" | sha256sum -c -
+          llvm-profdata-22 show "$profile" | tee "$RUNNER_TEMP/steamdeck-pgo-profile.log"
+          grep -E 'Total functions: [1-9][0-9]*' "$RUNNER_TEMP/steamdeck-pgo-profile.log"
+          printf 'int main() { return 0; }\n' > "$RUNNER_TEMP/pgo-probe.cpp"
+          # The generic probe tests profile format and the LLVM linker, not the runner's Zen 2 ISA.
+          clang++-22 -O3 -fprofile-use="$profile" -Wno-profile-instr-unprofiled -flto=thin -fuse-ld=lld "$RUNNER_TEMP/pgo-probe.cpp" -o "$RUNNER_TEMP/pgo-probe"
+          "$RUNNER_TEMP/pgo-probe"
+          echo "EDEN_PGO_PROFILE=$profile" >> "$GITHUB_ENV"
+          echo "Steam Deck LCD: official Eden PGO $(jq -r .tag "$RUNNER_TEMP/steamdeck-pgo.json"), Zen 2 + LTO" >> "$GITHUB_STEP_SUMMARY"
       - name: Restore Linux CPM sources
         id: cpm
         uses: actions/cache/restore@v4
@@ -942,14 +956,16 @@ jobs:
         id: configure
         shell: bash
         run: |
-          set -o pipefail
-          ccache --zero-stats
+          set -euo pipefail
+          test -s "$EDEN_PGO_PROFILE"
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
-            -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib" \
-            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
-            -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -mtune=znver2" \
-            -DCMAKE_C_FLAGS="-march=x86-64-v3 -mtune=znver2" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DYUZU_BUILD_PRESET=custom \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib -fuse-ld=lld" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" -DCMAKE_MODULE_LINKER_FLAGS="-fuse-ld=lld" \
+            -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DCMAKE_CXX_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_C_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
             -DYUZU_USE_BUNDLED_QT=OFF -DYUZU_USE_BUNDLED_SDL3=OFF \
@@ -957,12 +973,29 @@ jobs:
             -DYUZU_USE_BUNDLED_SIRIT=OFF -DYUZU_DISABLE_LLVM=ON \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DYUZU_CMD=OFF \
             -DYUZU_ROOM_STANDALONE=OFF -DYUZU_INSTALL_UDEV_RULES=OFF \
-            -DUSE_CCACHE=ON -DENABLE_LTO=OFF -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
+            -DUSE_CCACHE=OFF -DENABLE_LTO=ON -DEDEN_NEXTENDO_CLIENT_ID=nxc_s-O-Oyolo7zD \
             2>&1 | tee "$RUNNER_TEMP/linux-configure.log"
+      - name: Verify Zen 2, PGO and LTO in generated core compile commands
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          entries = json.loads(Path("build/compile_commands.json").read_text())
+          core = [e for e in entries if "/src/core/" in e["file"] and e["file"].endswith(".cpp")]
+          assert core, "No core compile commands found"
+          for entry in core:
+              cmd = entry.get("command", " ".join(entry.get("arguments", [])))
+              for flag in ("-march=znver2", "-mtune=znver2", "-O3", "-fprofile-use=" + os.environ["EDEN_PGO_PROFILE"]):
+                  assert flag in cmd, (entry["file"], flag)
+              assert re.search(r"(?<!\S)-flto(?:=[^\s]+)?(?!\S)", cmd), (entry["file"], "LTO missing")
+          print(f"Verified Zen 2 + O3 + PGO + LTO for {len(core)} core translation units")
+          PY
       - name: Compile Qt desktop emulator
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
       - name: Stage and package AppImage
         shell: bash
@@ -1040,6 +1073,7 @@ jobs:
           printf '%s  %s\n' '617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46' "$runtime" | sha256sum -c -
           ARCH=x86_64 appimagetool-x86_64.AppImage --runtime-file "$runtime" AppDir artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage
           sha256sum artifacts/*.AppImage > artifacts/SHA256SUMS.txt
+          cp "$RUNNER_TEMP/steamdeck-pgo.json" artifacts/steamdeck-pgo.json
       - name: Verify AppImage and launch Qt desktop in virtual X11
         shell: bash
         run: |
@@ -1092,15 +1126,6 @@ jobs:
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
-      - name: Report compiler cache
-        if: always()
-        run: ccache --show-stats | tee "$RUNNER_TEMP/linux-ccache.log"
-      - name: Save Linux compiler cache after build
-        if: always() && !cancelled() && steps.cc.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache-linux
-          key: ${{ steps.cc.outputs.cache-primary-key }}
       - name: Save Linux CPM sources after configuration
         if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1116,7 +1141,8 @@ jobs:
             ${{ runner.temp }}/linux-configure.log
             ${{ runner.temp }}/linux-build.log
             ${{ runner.temp }}/linux-version.log
-            ${{ runner.temp }}/linux-ccache.log
+            ${{ runner.temp }}/steamdeck-pgo-profile.log
+            ${{ runner.temp }}/steamdeck-pgo.json
           retention-days: 7
           if-no-files-found: warn
 
@@ -1883,7 +1909,7 @@ jobs:
           Airplane mode: off on global and per-game config load v1
 
           - Android ARM64: Eden-Nextendo-Android-arm64.apk (bundled Mali and Adreno drivers).
-          - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage.
+          - Steam Deck x86-64: Eden-Nextendo-SteamDeck-x86_64.AppImage (LCD-focused Zen 2, Clang 22, official Eden PGO + LTO, system RADV).
           - ArmadaOS ARM64: Eden-Nextendo-ArmadaOS-aarch64.AppImage (native NCE, official Eden PGO, Fedora 44, native Wayland with X11 fallback, bundled Banners Turnip selectable in Armada Control).
           ArmadaOS build environment: Fedora 44
           - SHA256SUMS.txt: checksums for all three installers.
@@ -1914,7 +1940,7 @@ jobs:
           fi
           printf '\nBundled Android GPU drivers:\n' >> release-notes.md
           jq -r '.[] | "- [\(.repository) — \(.tag)](\(.source_url)) (\(.channel); source commit: \(.source_commit))"' "${manifests[0]}" >> release-notes.md
-          for meta in "${manifests[0]}" release-input/armada/armada-gpu-driver.json release-input/armada/armada-pgo.json; do
+          for meta in "${manifests[0]}" release-input/steamdeck/steamdeck-pgo.json release-input/armada/armada-gpu-driver.json release-input/armada/armada-pgo.json; do
             printf '\n<details><summary>%s — build provenance</summary>\n\n```json\n' "$(basename "$meta")" >> release-notes.md
             jq . "$meta" >> release-notes.md
             printf '```\n\n</details>\n' >> release-notes.md
