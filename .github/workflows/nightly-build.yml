@@ -960,10 +960,14 @@ jobs:
           "$RUNNER_TEMP/stop-token-probe"
       - name: Fetch and validate official Eden PGO profile (Steam Deck LCD)
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           profile="$RUNNER_TEMP/eden.profdata"
-          curl -fsSL --retry 5 --retry-all-errors 'https://api.github.com/repos/Eden-CI/PGO/releases/latest' > "$RUNNER_TEMP/eden-pgo-release.json"
+          # Authenticate metadata requests to avoid shared-runner anonymous API rate limits.
+          # The token is used only for api.github.com, never for the asset download.
+          gh api --method GET repos/Eden-CI/PGO/releases/latest > "$RUNNER_TEMP/eden-pgo-release.json"
           jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=znver2 -mtune=znver2"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
           url="$(jq -er .url "$RUNNER_TEMP/steamdeck-pgo.json")"
           [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
