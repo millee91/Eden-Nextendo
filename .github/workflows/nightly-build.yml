@@ -226,6 +226,31 @@ jobs:
           /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
+      - name: Preserve Android Keystore session on transient restore failures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/android/app/src/main/java/org/yuzu/yuzu_emu/utils/NextendoSessionStorage.kt")
+          s = p.read_text()
+          # Preserve the encrypted snapshot when Keystore is temporarily unavailable.
+          old = "            } catch (_: Exception) {\n                file?.delete()\n                null\n            }"
+          new = "            } catch (_: Exception) {\n                null\n            }"
+          if s.count(old) != 1:
+              raise SystemExit("Android session restore changed")
+          s = s.replace(old, new)
+          old = "            } else {\n                synchronized(lock) { file?.delete() }\n            }"
+          if s.count(old) != 1:
+              raise SystemExit("Android session restore validation changed")
+          s = s.replace(old, "            }")
+          old = "                // Fail closed: remove any stale encrypted session, keep the active session in RAM.\n                target.delete()"
+          if s.count(old) != 1:
+              raise SystemExit("Android session save handling changed")
+          s = s.replace(old, "                // Keep the last atomically written encrypted snapshot on transient failure.")
+          p.write_text(s)
+          PY
+          git diff --check
       - name: Add upstream project credits to About screens
         shell: bash
         run: |
@@ -641,6 +666,191 @@ jobs:
           /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
+      - name: Persist Nextendo desktop sessions across app updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/nextendo_account.cpp")
+          s = p.read_text()
+          anchor = "#include <utility>"
+          if s.count(anchor) != 1:
+              raise SystemExit("Nextendo account includes changed")
+          s = s.replace(anchor, anchor + "\n#include <cerrno>\n#include <cstdio>\n#include <iomanip>\n#include <sstream>\n#include <system_error>\n#if defined(__linux__) && !defined(__ANDROID__)\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#endif")
+          start = s.index("// Experimental clients retain credentials only in process memory")
+          end = s.index("} // Anonymous namespace", start)
+          if "void EnsureLoaded()" not in s[start:end] or "void WriteFile()" not in s[start:end]:
+              raise SystemExit("Nextendo persistence implementation changed")
+          s = s[:start] + r'''// Desktop sessions live outside the AppImage and guest SD card.
+          #ifdef __linux__
+          #ifndef __ANDROID__
+          std::filesystem::path SessionPath() {
+              return FS::GetEdenPath(FS::EdenPath::ConfigDir) / "nextendo-session-v1";
+          }
+          
+          constexpr std::size_t MaxSessionSize = 65536;
+          
+          void LoadDesktopSession() {
+              const auto path = SessionPath();
+              const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+              if (fd < 0) {
+                  return;
+              }
+              struct stat st {};
+              if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+                  (st.st_mode & 077) != 0 || st.st_size <= 0 ||
+                  static_cast<unsigned long long>(st.st_size) > MaxSessionSize) {
+                  close(fd);
+                  return;
+              }
+              std::string data(static_cast<std::size_t>(st.st_size), '\0');
+              std::size_t offset = 0;
+              while (offset < data.size()) {
+                  const auto n = read(fd, data.data() + offset, data.size() - offset);
+                  if (n < 0 && errno == EINTR) {
+                      continue;
+                  }
+                  if (n <= 0) {
+                      break;
+                  }
+                  offset += static_cast<std::size_t>(n);
+              }
+              close(fd);
+              if (offset != data.size()) {
+                  return;
+              }
+              std::istringstream in(data);
+              std::string version, name, code, access, refresh;
+              u64 pid = 0, expiry = 0;
+              if (!(in >> version >> pid >> expiry >> std::quoted(name) >> std::quoted(code) >>
+                    std::quoted(access) >> std::quoted(refresh)) ||
+                  version != "NEXDEN_SESSION_V1" || pid == 0 || access.empty()) {
+                  return;
+              }
+              in >> std::ws;
+              if (!in.eof()) {
+                  return;
+              }
+              g_pid = pid;
+              g_username = std::move(name);
+              g_friend_code = std::move(code);
+              g_token = std::move(access);
+              g_refresh_token = std::move(refresh);
+              g_token_expiry = expiry;
+              ++g_generation;
+          }
+          
+          bool SyncSessionDirectory(const std::filesystem::path& path) {
+              const int fd = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+              if (fd < 0) {
+                  return false;
+              }
+              const bool ok = fsync(fd) == 0;
+              close(fd);
+              return ok;
+          }
+          
+          bool StoreDesktopSession() {
+              const auto path = SessionPath();
+              if (g_pid == 0 || g_token.empty()) {
+                  if (unlink(path.c_str()) != 0 && errno != ENOENT) {
+                      return false;
+                  }
+                  if (std::filesystem::exists(path.parent_path())) {
+                      return SyncSessionDirectory(path);
+                  }
+                  return true;
+              }
+              std::error_code ec;
+              std::filesystem::create_directories(path.parent_path(), ec);
+              if (ec) {
+                  return false;
+              }
+              std::ostringstream out;
+              out << "NEXDEN_SESSION_V1\n" << g_pid << ' ' << g_token_expiry << '\n'
+                  << std::quoted(g_username) << '\n' << std::quoted(g_friend_code) << '\n'
+                  << std::quoted(g_token) << '\n' << std::quoted(g_refresh_token) << '\n';
+              const auto data = out.str();
+              if (data.size() > MaxSessionSize) {
+                  return false;
+              }
+              std::string tmp = path.string() + ".XXXXXX";
+              const int fd = mkstemp(tmp.data());
+              if (fd < 0) {
+                  return false;
+              }
+              bool ok = fchmod(fd, S_IRUSR | S_IWUSR) == 0;
+              std::size_t offset = 0;
+              while (ok && offset < data.size()) {
+                  const auto n = write(fd, data.data() + offset, data.size() - offset);
+                  if (n < 0 && errno == EINTR) {
+                      continue;
+                  }
+                  if (n <= 0) {
+                      ok = false;
+                      break;
+                  }
+                  offset += static_cast<std::size_t>(n);
+              }
+              if (ok) {
+                  ok = fsync(fd) == 0;
+              }
+              if (close(fd) != 0) {
+                  ok = false;
+              }
+              if (ok) {
+                  ok = rename(tmp.c_str(), path.c_str()) == 0;
+              }
+              if (!ok) {
+                  unlink(tmp.c_str());
+                  return false;
+              }
+              return SyncSessionDirectory(path);
+          }
+          #endif
+          #endif
+          
+          void EnsureLoaded() {
+              if (g_loaded) {
+                  return;
+              }
+              g_loaded = true;
+          #if defined(__linux__) && !defined(__ANDROID__)
+              try {
+                  LoadDesktopSession();
+              } catch (...) {
+                  LOG_WARNING(Core, "Nextendo desktop session restore unavailable");
+              }
+          #endif
+          }
+          
+          void WriteFile() {
+              if (g_persist) {
+                  try {
+                      g_persist(g_pid, g_username, g_friend_code, g_token, g_refresh_token, g_token_expiry);
+                  } catch (...) {
+                      LOG_WARNING(Core, "Nextendo session persistence unavailable");
+                  }
+                  return;
+              }
+          #if defined(__linux__) && !defined(__ANDROID__)
+              try {
+                  if (!StoreDesktopSession()) {
+                      LOG_WARNING(Core, "Nextendo desktop session could not be saved");
+                  }
+              } catch (...) {
+                  LOG_WARNING(Core, "Nextendo desktop session persistence unavailable");
+              }
+          #endif
+          }''' + "\n\n" + s[end:]
+          p.write_text(s)
+          h = Path("src/common/nextendo_account.h")
+          s = h.read_text()
+          s = s.replace("Credentials are held in process\n// memory until secure storage is implemented.", "Desktop Linux sessions are persisted in the private configuration directory; Android uses\n// the platform persistence callback.")
+          h.write_text(s)
+          PY
+          git diff --check
       - name: Add upstream project credits to About screens
         shell: bash
         run: |
@@ -1051,6 +1261,72 @@ jobs:
           CPP
           clang++-22 -std=c++23 -pthread -O3 -fno-builtin-std-forward_like -fprofile-use="$EDEN_PGO_PROFILE" -Wno-profile-instr-unprofiled -flto=thin -fuse-ld=lld "$RUNNER_TEMP/ranges-probe.cpp" -o "$RUNNER_TEMP/ranges-probe"
           "$RUNNER_TEMP/ranges-probe"
+      - name: Regression-test Nextendo desktop session persistence across processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          t="$(mktemp -d)"
+          trap 'rm -rf "$t"' EXIT
+          mkdir -p "$t/include/common/fs" "$t/include/fmt" "$t/config"
+          for h in fmt/format.h common/fs/file.h common/settings.h common/string_util.h; do
+            touch "$t/include/$h"
+          done
+          printf '#pragma once\n#include <cstdint>\nusing u64 = std::uint64_t;\n' > "$t/include/common/common_types.h"
+          printf '#pragma once\n#define LOG_WARNING(...) ((void)0)\n' > "$t/include/common/logging.h"
+          cat > "$t/include/common/fs/path_util.h" <<'EOF'
+          #pragma once
+          #include <filesystem>
+          #include <cstdlib>
+          namespace Common::FS {
+          enum class EdenPath { ConfigDir };
+          inline std::filesystem::path GetEdenPath(EdenPath) { return std::getenv("NEXDEN_TEST_CONFIG"); }
+          inline bool RemoveFile(const std::filesystem::path& p) { return std::filesystem::remove(p); }
+          }
+          EOF
+          printf '#pragma once\n#include "common/fs/path_util.h"\n' > "$t/include/common/fs/fs.h"
+          cp src/common/nextendo_account.h "$t/include/common/"
+          cat > "$t/test.cpp" <<'EOF'
+          #include <cassert>
+          #include <string>
+          #include "common/nextendo_account.h"
+          int main(int argc, char** argv) {
+              using namespace Common::NextendoAccount;
+              assert(argc == 2);
+              const std::string mode = argv[1];
+              if (mode == "save") {
+                  assert(!IsLinked());
+                  SaveSession(42, "Test User", "CODE", "test-access", "test-refresh", 123456);
+              } else if (mode == "rotate") {
+                  assert(IsLinked() && GetPid() == 42 && GetUsername() == "Test User");
+                  assert(GetToken() == "test-access" && GetRefreshToken() == "test-refresh");
+                  assert(GetTokenExpiry() == 123456);
+                  assert(RotateSessionTokens(GetGeneration(), "test-refresh", "new-access", "new-refresh", 234567));
+              } else if (mode == "logout") {
+                  assert(IsLinked() && GetToken() == "new-access" && GetRefreshToken() == "new-refresh");
+                  assert(GetTokenExpiry() == 234567);
+                  Clear();
+                  assert(!IsLinked());
+              } else {
+                  assert(!IsLinked());
+              }
+          }
+          EOF
+          c++ -std=c++20 -pthread -I"$t/include" src/common/nextendo_account.cpp "$t/test.cpp" -o "$t/test"
+          export NEXDEN_TEST_CONFIG="$t/config"
+          "$t/test" save
+          test "$(stat -c %a "$t/config/nextendo-session-v1")" = 600
+          "$t/test" rotate
+          "$t/test" logout
+          test ! -e "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          printf 'invalid\n' > "$t/config/nextendo-session-v1"
+          chmod 600 "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          rm "$t/config/nextendo-session-v1"
+          "$t/test" save
+          chmod 644 "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          echo "Nextendo desktop persistence: restart, rotation, logout, corrupt file and permissions passed"
       - name: Configure Linux x86-64
         id: configure
         shell: bash
@@ -1386,6 +1662,191 @@ jobs:
           /usr/bin/python3 cloud-ci/.github/scripts/install-nexden-branding.py
           rm -rf cloud-ci
           git diff --check
+      - name: Persist Nextendo desktop sessions across app updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/common/nextendo_account.cpp")
+          s = p.read_text()
+          anchor = "#include <utility>"
+          if s.count(anchor) != 1:
+              raise SystemExit("Nextendo account includes changed")
+          s = s.replace(anchor, anchor + "\n#include <cerrno>\n#include <cstdio>\n#include <iomanip>\n#include <sstream>\n#include <system_error>\n#if defined(__linux__) && !defined(__ANDROID__)\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#endif")
+          start = s.index("// Experimental clients retain credentials only in process memory")
+          end = s.index("} // Anonymous namespace", start)
+          if "void EnsureLoaded()" not in s[start:end] or "void WriteFile()" not in s[start:end]:
+              raise SystemExit("Nextendo persistence implementation changed")
+          s = s[:start] + r'''// Desktop sessions live outside the AppImage and guest SD card.
+          #ifdef __linux__
+          #ifndef __ANDROID__
+          std::filesystem::path SessionPath() {
+              return FS::GetEdenPath(FS::EdenPath::ConfigDir) / "nextendo-session-v1";
+          }
+          
+          constexpr std::size_t MaxSessionSize = 65536;
+          
+          void LoadDesktopSession() {
+              const auto path = SessionPath();
+              const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+              if (fd < 0) {
+                  return;
+              }
+              struct stat st {};
+              if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+                  (st.st_mode & 077) != 0 || st.st_size <= 0 ||
+                  static_cast<unsigned long long>(st.st_size) > MaxSessionSize) {
+                  close(fd);
+                  return;
+              }
+              std::string data(static_cast<std::size_t>(st.st_size), '\0');
+              std::size_t offset = 0;
+              while (offset < data.size()) {
+                  const auto n = read(fd, data.data() + offset, data.size() - offset);
+                  if (n < 0 && errno == EINTR) {
+                      continue;
+                  }
+                  if (n <= 0) {
+                      break;
+                  }
+                  offset += static_cast<std::size_t>(n);
+              }
+              close(fd);
+              if (offset != data.size()) {
+                  return;
+              }
+              std::istringstream in(data);
+              std::string version, name, code, access, refresh;
+              u64 pid = 0, expiry = 0;
+              if (!(in >> version >> pid >> expiry >> std::quoted(name) >> std::quoted(code) >>
+                    std::quoted(access) >> std::quoted(refresh)) ||
+                  version != "NEXDEN_SESSION_V1" || pid == 0 || access.empty()) {
+                  return;
+              }
+              in >> std::ws;
+              if (!in.eof()) {
+                  return;
+              }
+              g_pid = pid;
+              g_username = std::move(name);
+              g_friend_code = std::move(code);
+              g_token = std::move(access);
+              g_refresh_token = std::move(refresh);
+              g_token_expiry = expiry;
+              ++g_generation;
+          }
+          
+          bool SyncSessionDirectory(const std::filesystem::path& path) {
+              const int fd = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+              if (fd < 0) {
+                  return false;
+              }
+              const bool ok = fsync(fd) == 0;
+              close(fd);
+              return ok;
+          }
+          
+          bool StoreDesktopSession() {
+              const auto path = SessionPath();
+              if (g_pid == 0 || g_token.empty()) {
+                  if (unlink(path.c_str()) != 0 && errno != ENOENT) {
+                      return false;
+                  }
+                  if (std::filesystem::exists(path.parent_path())) {
+                      return SyncSessionDirectory(path);
+                  }
+                  return true;
+              }
+              std::error_code ec;
+              std::filesystem::create_directories(path.parent_path(), ec);
+              if (ec) {
+                  return false;
+              }
+              std::ostringstream out;
+              out << "NEXDEN_SESSION_V1\n" << g_pid << ' ' << g_token_expiry << '\n'
+                  << std::quoted(g_username) << '\n' << std::quoted(g_friend_code) << '\n'
+                  << std::quoted(g_token) << '\n' << std::quoted(g_refresh_token) << '\n';
+              const auto data = out.str();
+              if (data.size() > MaxSessionSize) {
+                  return false;
+              }
+              std::string tmp = path.string() + ".XXXXXX";
+              const int fd = mkstemp(tmp.data());
+              if (fd < 0) {
+                  return false;
+              }
+              bool ok = fchmod(fd, S_IRUSR | S_IWUSR) == 0;
+              std::size_t offset = 0;
+              while (ok && offset < data.size()) {
+                  const auto n = write(fd, data.data() + offset, data.size() - offset);
+                  if (n < 0 && errno == EINTR) {
+                      continue;
+                  }
+                  if (n <= 0) {
+                      ok = false;
+                      break;
+                  }
+                  offset += static_cast<std::size_t>(n);
+              }
+              if (ok) {
+                  ok = fsync(fd) == 0;
+              }
+              if (close(fd) != 0) {
+                  ok = false;
+              }
+              if (ok) {
+                  ok = rename(tmp.c_str(), path.c_str()) == 0;
+              }
+              if (!ok) {
+                  unlink(tmp.c_str());
+                  return false;
+              }
+              return SyncSessionDirectory(path);
+          }
+          #endif
+          #endif
+          
+          void EnsureLoaded() {
+              if (g_loaded) {
+                  return;
+              }
+              g_loaded = true;
+          #if defined(__linux__) && !defined(__ANDROID__)
+              try {
+                  LoadDesktopSession();
+              } catch (...) {
+                  LOG_WARNING(Core, "Nextendo desktop session restore unavailable");
+              }
+          #endif
+          }
+          
+          void WriteFile() {
+              if (g_persist) {
+                  try {
+                      g_persist(g_pid, g_username, g_friend_code, g_token, g_refresh_token, g_token_expiry);
+                  } catch (...) {
+                      LOG_WARNING(Core, "Nextendo session persistence unavailable");
+                  }
+                  return;
+              }
+          #if defined(__linux__) && !defined(__ANDROID__)
+              try {
+                  if (!StoreDesktopSession()) {
+                      LOG_WARNING(Core, "Nextendo desktop session could not be saved");
+                  }
+              } catch (...) {
+                  LOG_WARNING(Core, "Nextendo desktop session persistence unavailable");
+              }
+          #endif
+          }''' + "\n\n" + s[end:]
+          p.write_text(s)
+          h = Path("src/common/nextendo_account.h")
+          s = h.read_text()
+          s = s.replace("Credentials are held in process\n// memory until secure storage is implemented.", "Desktop Linux sessions are persisted in the private configuration directory; Android uses\n// the platform persistence callback.")
+          h.write_text(s)
+          PY
+          git diff --check
       - name: Add upstream project credits to About screens
         shell: bash
         run: |
@@ -1658,6 +2119,72 @@ jobs:
         with:
           path: .cache/cpm
           key: eden-armada-cpm-fedora44-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+      - name: Regression-test Nextendo desktop session persistence across processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          t="$(mktemp -d)"
+          trap 'rm -rf "$t"' EXIT
+          mkdir -p "$t/include/common/fs" "$t/include/fmt" "$t/config"
+          for h in fmt/format.h common/fs/file.h common/settings.h common/string_util.h; do
+            touch "$t/include/$h"
+          done
+          printf '#pragma once\n#include <cstdint>\nusing u64 = std::uint64_t;\n' > "$t/include/common/common_types.h"
+          printf '#pragma once\n#define LOG_WARNING(...) ((void)0)\n' > "$t/include/common/logging.h"
+          cat > "$t/include/common/fs/path_util.h" <<'EOF'
+          #pragma once
+          #include <filesystem>
+          #include <cstdlib>
+          namespace Common::FS {
+          enum class EdenPath { ConfigDir };
+          inline std::filesystem::path GetEdenPath(EdenPath) { return std::getenv("NEXDEN_TEST_CONFIG"); }
+          inline bool RemoveFile(const std::filesystem::path& p) { return std::filesystem::remove(p); }
+          }
+          EOF
+          printf '#pragma once\n#include "common/fs/path_util.h"\n' > "$t/include/common/fs/fs.h"
+          cp src/common/nextendo_account.h "$t/include/common/"
+          cat > "$t/test.cpp" <<'EOF'
+          #include <cassert>
+          #include <string>
+          #include "common/nextendo_account.h"
+          int main(int argc, char** argv) {
+              using namespace Common::NextendoAccount;
+              assert(argc == 2);
+              const std::string mode = argv[1];
+              if (mode == "save") {
+                  assert(!IsLinked());
+                  SaveSession(42, "Test User", "CODE", "test-access", "test-refresh", 123456);
+              } else if (mode == "rotate") {
+                  assert(IsLinked() && GetPid() == 42 && GetUsername() == "Test User");
+                  assert(GetToken() == "test-access" && GetRefreshToken() == "test-refresh");
+                  assert(GetTokenExpiry() == 123456);
+                  assert(RotateSessionTokens(GetGeneration(), "test-refresh", "new-access", "new-refresh", 234567));
+              } else if (mode == "logout") {
+                  assert(IsLinked() && GetToken() == "new-access" && GetRefreshToken() == "new-refresh");
+                  assert(GetTokenExpiry() == 234567);
+                  Clear();
+                  assert(!IsLinked());
+              } else {
+                  assert(!IsLinked());
+              }
+          }
+          EOF
+          c++ -std=c++20 -pthread -I"$t/include" src/common/nextendo_account.cpp "$t/test.cpp" -o "$t/test"
+          export NEXDEN_TEST_CONFIG="$t/config"
+          "$t/test" save
+          test "$(stat -c %a "$t/config/nextendo-session-v1")" = 600
+          "$t/test" rotate
+          "$t/test" logout
+          test ! -e "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          printf 'invalid\n' > "$t/config/nextendo-session-v1"
+          chmod 600 "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          rm "$t/config/nextendo-session-v1"
+          "$t/test" save
+          chmod 644 "$t/config/nextendo-session-v1"
+          "$t/test" empty
+          echo "Nextendo desktop persistence: restart, rotation, logout, corrupt file and permissions passed"
       - name: Configure Linux ARM64
         id: configure
         shell: bash
