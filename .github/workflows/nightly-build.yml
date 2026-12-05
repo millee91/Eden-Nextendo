@@ -927,6 +927,37 @@ jobs:
           nm -D "$RUNNER_TEMP/libva-prefix/lib/libva.so.2" > "$RUNNER_TEMP/libva-symbols.txt"
           grep -E '[[:space:]]vaMapBuffer2(@@.*)?$' "$RUNNER_TEMP/libva-symbols.txt"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/libva-prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Fix Clang 22 and libstdc++ 14 stop-token callable compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("src/core/hle/service/glue/time/worker.cpp")
+          source = path.read_text()
+          old = "std::jthread(std::bind_front(&TimeWorker::ThreadFunc, this))"
+          new = "std::jthread([this](std::stop_token token) { ThreadFunc(token); })"
+          if source.count(old) == 1:
+              path.write_text(source.replace(old, new))
+          elif source.count(old) == 0 and source.count(new) == 1:
+              print("Already patched")
+          elif source.count(old) == 0 and "std::bind_front(&TimeWorker::ThreadFunc" not in source:
+              print("Upstream changed TimeWorker callable; retaining upstream implementation")
+          else:
+              raise SystemExit("Unexpected TimeWorker callable; review required")
+          PY
+          cat > "$RUNNER_TEMP/stop-token-probe.cpp" <<'CPP'
+          #include <thread>
+          struct Worker {
+              void run(std::stop_token) {}
+              std::jthread start() {
+                  return std::jthread([this](std::stop_token token) { run(token); });
+              }
+          };
+          int main() { Worker w; auto t = w.start(); }
+          CPP
+          clang++-22 -std=c++23 -pthread "$RUNNER_TEMP/stop-token-probe.cpp" -o "$RUNNER_TEMP/stop-token-probe"
+          "$RUNNER_TEMP/stop-token-probe"
       - name: Fetch and validate official Eden PGO profile (Steam Deck LCD)
         shell: bash
         run: |
