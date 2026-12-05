@@ -987,6 +987,38 @@ jobs:
         with:
           path: .cache/cpm
           key: eden-linux-cpm-noble-v1-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
+      - name: Fix Clang 22 stop-token thread invocation on Steam Deck
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("src/core/hle/service/glue/time/worker.cpp")
+          src = path.read_text()
+          old = "std::jthread(std::bind_front(&TimeWorker::ThreadFunc, this))"
+          new = "std::jthread([this](std::stop_token token) { ThreadFunc(token); })"
+          if src.count(old) == 1:
+              path.write_text(src.replace(old, new))
+          elif old in src:
+              raise SystemExit("Ambiguous TimeWorker thread initialization")
+          elif "std::bind_front(&TimeWorker::ThreadFunc" in src:
+              raise SystemExit("TimeWorker thread initialization changed upstream; review required")
+          else:
+              print("Upstream no longer uses the affected TimeWorker invocation")
+          PY
+          cat > "$RUNNER_TEMP/thread-probe.cpp" <<'CPP'
+          #include <thread>
+          struct TimeWorker {
+              std::jthread thread;
+              void ThreadFunc(std::stop_token token) { (void)token; }
+              void StartThread() {
+                  thread = std::jthread([this](std::stop_token token) { ThreadFunc(token); });
+              }
+          };
+          int main() { TimeWorker worker; worker.StartThread(); }
+          CPP
+          clang++-22 -std=c++23 -pthread -O3 -fprofile-use="$EDEN_PGO_PROFILE" -Wno-profile-instr-unprofiled -flto=thin -fuse-ld=lld "$RUNNER_TEMP/thread-probe.cpp" -o "$RUNNER_TEMP/thread-probe"
+          "$RUNNER_TEMP/thread-probe"
       - name: Configure Linux x86-64
         id: configure
         shell: bash
