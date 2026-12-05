@@ -968,7 +968,7 @@ jobs:
           # Authenticate metadata requests to avoid shared-runner anonymous API rate limits.
           # The token is used only for api.github.com, never for the asset download.
           gh api --method GET repos/Eden-CI/PGO/releases/latest > "$RUNNER_TEMP/eden-pgo-release.json"
-          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=znver2 -mtune=znver2"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
+          jq -e '. as $r | .assets[] | select(.name == "eden.profdata" and (.digest // "" | startswith("sha256:"))) | {tag: $r.tag_name, source_url: $r.html_url, published_at: $r.published_at, url: .browser_download_url, digest, compiler:"clang-22", architecture:"x86_64", target:"Steam Deck LCD (Zen 2)", optimization:"PGO + LTO", flags:"-O3 -march=znver2 -mtune=znver2", cxx_compat:"-fno-builtin-std-forward_like"}' "$RUNNER_TEMP/eden-pgo-release.json" > "$RUNNER_TEMP/steamdeck-pgo.json"
           url="$(jq -er .url "$RUNNER_TEMP/steamdeck-pgo.json")"
           [[ "$url" == https://github.com/Eden-CI/PGO/releases/download/*/eden.profdata ]]
           curl -fL --retry 5 --retry-all-errors -o "$profile" "$url"
@@ -1019,6 +1019,38 @@ jobs:
           CPP
           clang++-22 -std=c++23 -pthread -O3 -fprofile-use="$EDEN_PGO_PROFILE" -Wno-profile-instr-unprofiled -flto=thin -fuse-ld=lld "$RUNNER_TEMP/thread-probe.cpp" -o "$RUNNER_TEMP/thread-probe"
           "$RUNNER_TEMP/thread-probe"
+      - name: Test Clang 22 and libstdc++ 14 C++23 compatibility before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # LLVM issue 167507: avoid Clang's incompatible forward_like builtin
+          # with the Ubuntu Noble libstdc++14 headers. Keep the standard library
+          # implementation and preserve the existing PGO/LTO configuration.
+          cat > "$RUNNER_TEMP/ranges-probe.cpp" <<'CPP'
+          #include <array>
+          #include <functional>
+          #include <ranges>
+          #include <string>
+          #include <thread>
+          #include <vector>
+          struct Worker {
+              void run(std::stop_token) {}
+              std::jthread start() {
+                  return std::jthread([this](std::stop_token token) { run(token); });
+              }
+          };
+          int main() {
+              const std::array<unsigned long, 3> input{1, 2, 3};
+              auto output = input | std::views::transform([](auto n) {
+                  return std::to_string(n);
+              }) | std::ranges::to<std::vector<std::string>>();
+              Worker worker;
+              auto t = worker.start();
+              return output == std::vector<std::string>{"1", "2", "3"} ? 0 : 1;
+          }
+          CPP
+          clang++-22 -std=c++23 -pthread -O3 -fno-builtin-std-forward_like -fprofile-use="$EDEN_PGO_PROFILE" -Wno-profile-instr-unprofiled -flto=thin -fuse-ld=lld "$RUNNER_TEMP/ranges-probe.cpp" -o "$RUNNER_TEMP/ranges-probe"
+          "$RUNNER_TEMP/ranges-probe"
       - name: Configure Linux x86-64
         id: configure
         shell: bash
@@ -1031,7 +1063,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-L$RUNNER_TEMP/libva-prefix/lib -fuse-ld=lld" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" -DCMAKE_MODULE_LINKER_FLAGS="-fuse-ld=lld" \
             -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DCMAKE_CXX_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+            -DCMAKE_CXX_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fno-builtin-std-forward_like -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DCMAKE_C_FLAGS="-march=znver2 -mtune=znver2 -O3 -pipe -fprofile-use=$EDEN_PGO_PROFILE -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
             -DENABLE_QT=ON -DENABLE_WEB_SERVICE=ON -DENABLE_UPDATE_CHECKER=OFF \
             -DENABLE_QT_TRANSLATION=OFF -DUSE_DISCORD_PRESENCE=OFF \
@@ -1054,11 +1086,16 @@ jobs:
           assert core, "No core compile commands found"
           for entry in core:
               cmd = entry.get("command", " ".join(entry.get("arguments", [])))
-              for flag in ("-march=znver2", "-mtune=znver2", "-O3", "-fprofile-use=" + os.environ["EDEN_PGO_PROFILE"]):
+              for flag in ("-march=znver2", "-mtune=znver2", "-O3", "-fno-builtin-std-forward_like", "-fprofile-use=" + os.environ["EDEN_PGO_PROFILE"]):
                   assert flag in cmd, (entry["file"], flag)
               assert re.search(r"(?<!\S)-flto(?:=[^\s]+)?(?!\S)", cmd), (entry["file"], "LTO missing")
           print(f"Verified Zen 2 + O3 + PGO + LTO for {len(core)} core translation units")
           PY
+      - name: Compile previously failing core files before full build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build --parallel 2 --target src/core/CMakeFiles/core.dir/reporter.cpp.o src/core/CMakeFiles/core.dir/hle/service/glue/time/worker.cpp.o 2>&1 | tee "$RUNNER_TEMP/linux-preflight.log"
       - name: Compile Qt desktop emulator
         shell: bash
         run: |
@@ -1207,6 +1244,7 @@ jobs:
           path: |
             ${{ runner.temp }}/linux-configure.log
             ${{ runner.temp }}/linux-build.log
+            ${{ runner.temp }}/linux-preflight.log
             ${{ runner.temp }}/linux-version.log
             ${{ runner.temp }}/steamdeck-pgo-profile.log
             ${{ runner.temp }}/steamdeck-pgo.json
