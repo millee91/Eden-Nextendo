@@ -34,8 +34,10 @@ def pages(endpoint, key=None):
     raise RuntimeError("Pagination limit reached")
 
 def inventory():
-    if not api(BASE)["private"] or not api(f"repos/{MIRROR}")["private"]:
-        raise RuntimeError("Both repositories must remain private")
+    if not api(f"repos/{MIRROR}")["private"]:
+        raise RuntimeError("Release repository must remain private")
+    if not api(BASE)["private"]:
+        print("WARNING: source repository is public; existing assets may already be exposed.", file=sys.stderr)
     return {
         "releases": pages(f"{BASE}/releases"),
         "artifacts": pages(f"{BASE}/actions/artifacts", "artifacts"),

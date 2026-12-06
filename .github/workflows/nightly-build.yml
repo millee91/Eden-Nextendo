@@ -1,4 +1,4 @@
-name: Eden Nightly automatic builds and private releases
+name: NexDen Nightly automatic builds and private releases
 on:
   workflow_dispatch:
     inputs:
@@ -384,7 +384,18 @@ jobs:
               raise SystemExit("Unexpected verification exception")
           if "SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr)" not in source:
               raise SystemExit("Default SSL peer verification missing")
-          p.write_text(source[:start] + handshake + source[end:])
+          # OpenSSL before the new dedicated SSL DNS/IP setters exposes the same
+          # operations through the verification parameter object.
+          source = source[:start] + handshake + source[end:]
+          source = source.replace("SSL_set1_dnsname(ssl, hostname)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), hostname, 0)")
+          source = source.replace("SSL_set1_dnsname(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), nullptr, 0)")
+          source = source.replace("SSL_set1_ipaddr(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_ip(SSL_get0_param(ssl), nullptr, 0)")
+          if "SSL_set1_dnsname(" in source or "SSL_set1_ipaddr(" in source:
+              raise SystemExit("Unreviewed OpenSSL DNS/IP API call; update compatibility patch")
+          p.write_text(source)
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
@@ -1056,7 +1067,18 @@ jobs:
               raise SystemExit("Unexpected verification exception")
           if "SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr)" not in source:
               raise SystemExit("Default SSL peer verification missing")
-          p.write_text(source[:start] + handshake + source[end:])
+          # OpenSSL before the new dedicated SSL DNS/IP setters exposes the same
+          # operations through the verification parameter object.
+          source = source[:start] + handshake + source[end:]
+          source = source.replace("SSL_set1_dnsname(ssl, hostname)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), hostname, 0)")
+          source = source.replace("SSL_set1_dnsname(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), nullptr, 0)")
+          source = source.replace("SSL_set1_ipaddr(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_ip(SSL_get0_param(ssl), nullptr, 0)")
+          if "SSL_set1_dnsname(" in source or "SSL_set1_ipaddr(" in source:
+              raise SystemExit("Unreviewed OpenSSL DNS/IP API call; update compatibility patch")
+          p.write_text(source)
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
@@ -2122,7 +2144,18 @@ jobs:
               raise SystemExit("Unexpected verification exception")
           if "SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, nullptr)" not in source:
               raise SystemExit("Default SSL peer verification missing")
-          p.write_text(source[:start] + handshake + source[end:])
+          # OpenSSL before the new dedicated SSL DNS/IP setters exposes the same
+          # operations through the verification parameter object.
+          source = source[:start] + handshake + source[end:]
+          source = source.replace("SSL_set1_dnsname(ssl, hostname)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), hostname, 0)")
+          source = source.replace("SSL_set1_dnsname(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), nullptr, 0)")
+          source = source.replace("SSL_set1_ipaddr(ssl, nullptr)",
+                                  "X509_VERIFY_PARAM_set1_ip(SSL_get0_param(ssl), nullptr, 0)")
+          if "SSL_set1_dnsname(" in source or "SSL_set1_ipaddr(" in source:
+              raise SystemExit("Unreviewed OpenSSL DNS/IP API call; update compatibility patch")
+          p.write_text(source)
           print("Reviewed redirected-game TLS compatibility restored; account/API TLS unchanged")
           PY
           git diff --check
