@@ -1,6 +1,11 @@
 name: Eden Nightly automatic builds and private releases
 on:
   workflow_dispatch:
+    inputs:
+      private_staging:
+        description: Test private draft transfer without public artifacts or caches
+        type: boolean
+        default: false
   schedule:
     - cron: '37 * * * *'
   push:
@@ -14,6 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   discover:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -113,6 +119,21 @@ jobs:
             echo "$output=$build" >> "$GITHUB_OUTPUT"
           done
           echo "Official Nightly $tag ($sha)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare isolated private staging draft
+        if: ${{ steps.select.outputs.publish == 'true' && (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          GH_REPO: millee91/NexDen-Releases
+          STAGE_TAG: ${{ steps.select.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          if gh release view "$STAGE_TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/stage-status"; then
+            test "$(cat "$RUNNER_TEMP/stage-status")" = true
+          else
+            gh release create "$STAGE_TAG" --target main --title "Internal staging $GITHUB_RUN_ID" --draft --prerelease --latest=false
+          fi
   compile:
     needs: discover
     if: ${{ needs.discover.outputs.android == 'true' }}
@@ -422,6 +443,7 @@ jobs:
           echo "::add-mask::$(printf %s "$NEXDEN_READ_TOKEN" | base64 -w0)"
           python3 nextendo-ci-config/.github/scripts/install-nexden-updater.py android
       - name: Restore cached Android GPU driver archives
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/nextendo-mali-cache
@@ -453,6 +475,7 @@ jobs:
           sudo apt-get install -y ninja-build glslang-tools ccache
           ccache --version
       - name: Restore C++ compiler cache
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: cache-ccache
         uses: actions/cache/restore@v4
         with:
@@ -461,12 +484,14 @@ jobs:
           restore-keys: |
             eden-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-
       - name: Restore CPM sources
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: cache-cpm
         uses: actions/cache/restore@v4
         with:
           path: .cache/cpm
           key: eden-cpm-v1-${{ runner.os }}-${{ runner.arch }}-ndk30.0.16248370-${{ hashFiles('cpmfile.json', '.patch/**', 'CMakeModules/CPMUtil.cmake') }}
       - name: Restore Gradle dependencies and build cache
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: cache-gradle
         uses: actions/cache/restore@v4
         with:
@@ -551,6 +576,7 @@ jobs:
           PY
           sha256sum "$apk" > "$RUNNER_TEMP/apk-sha256.txt"
       - name: Save private Nextendo test APK
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-All-Titles-Online-arm64
@@ -560,25 +586,39 @@ jobs:
             ${{ runner.temp }}/gpu-drivers.json
           if-no-files-found: error
           retention-days: 7
+      - name: Transfer android privately to staging draft
+        if: ${{ (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          GH_REPO: millee91/NexDen-Releases
+          STAGE_TAG: ${{ needs.discover.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          test "$(gh release view "$STAGE_TAG" --json isDraft --jq .isDraft)" = true
+          tar -czf "$RUNNER_TEMP/nexden-android.tar.gz" -C "$GITHUB_WORKSPACE/artifacts" app-mainline-relWithDebInfo.apk -C "$RUNNER_TEMP" apk-sha256.txt gpu-drivers.json
+          gh release upload "$STAGE_TAG" "$RUNNER_TEMP/nexden-android.tar.gz" --clobber
+          rm -f "$RUNNER_TEMP/nexden-android.tar.gz"
       - name: Report C++ compiler cache statistics
         if: always()
         run: |
           ccache --show-stats | tee "$RUNNER_TEMP/ccache.log"
           cat "$RUNNER_TEMP/ccache.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Save C++ compiler cache even after failed builds
-        if: always() && !cancelled() && steps.cache-ccache.outcome == 'success'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.cache-ccache.outcome == 'success') }}
         uses: actions/cache/save@v4
         with:
           path: .ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
       - name: Save CPM sources after successful configuration
-        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cache-cpm.outputs.cache-hit != 'true'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.configure.outcome == 'success' && steps.cache-cpm.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@v4
         with:
           path: .cache/cpm
           key: ${{ steps.cache-cpm.outputs.cache-primary-key }}
       - name: Save Gradle cache even after failed builds
-        if: always() && !cancelled() && steps.cache-gradle.outcome == 'success'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.cache-gradle.outcome == 'success') }}
         uses: actions/cache/save@v4
         with:
           path: |
@@ -587,7 +627,7 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.cache-gradle.outputs.cache-primary-key }}
       - name: Save diagnostic log only
-        if: always()
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always()) }}
         uses: actions/upload-artifact@v4
         with:
           name: experimental-build-log
@@ -605,7 +645,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ github.event.repository.private && 2 || 4 }}
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
       - uses: actions/checkout@v4
@@ -1192,6 +1232,7 @@ jobs:
           cat "$icd"
           echo "EDEN_SMOKE_VULKAN_ICD=$icd" >> "$GITHUB_ENV"
       - name: Restore Qt SDK
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: qt
         uses: actions/cache@v4
         with:
@@ -1286,6 +1327,7 @@ jobs:
           echo "EDEN_PGO_PROFILE=$profile" >> "$GITHUB_ENV"
           echo "Steam Deck LCD: official Eden PGO $(jq -r .tag "$RUNNER_TEMP/steamdeck-pgo.json"), Zen 2 + LTO" >> "$GITHUB_STEP_SUMMARY"
       - name: Restore Linux CPM sources
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: cpm
         uses: actions/cache/restore@v4
         with:
@@ -1465,12 +1507,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake --build build --parallel 2 --target src/core/CMakeFiles/core.dir/reporter.cpp.o src/core/CMakeFiles/core.dir/hle/service/glue/time/worker.cpp.o 2>&1 | tee "$RUNNER_TEMP/linux-preflight.log"
+          cmake --build build --parallel ${{ github.event.repository.private && 2 || 4 }} --target src/core/CMakeFiles/core.dir/reporter.cpp.o src/core/CMakeFiles/core.dir/hle/service/glue/time/worker.cpp.o 2>&1 | tee "$RUNNER_TEMP/linux-preflight.log"
       - name: Compile Qt desktop emulator
         shell: bash
         run: |
           set -euo pipefail
-          cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+          cmake --build build --parallel ${{ github.event.repository.private && 2 || 4 }} 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
       - name: Stage and package AppImage
         shell: bash
         run: |
@@ -1594,14 +1636,29 @@ jobs:
             exit 1
           ' _ "$image"
       - name: Save verified Steam Deck online AppImage
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-SteamDeck-x86_64
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
+      - name: Transfer steamdeck privately to staging draft
+        if: ${{ (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          GH_REPO: millee91/NexDen-Releases
+          STAGE_TAG: ${{ needs.discover.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          test "$(gh release view "$STAGE_TAG" --json isDraft --jq .isDraft)" = true
+          tar -czf "$RUNNER_TEMP/nexden-steamdeck.tar.gz" -C artifacts .
+          gh release upload "$STAGE_TAG" "$RUNNER_TEMP/nexden-steamdeck.tar.gz" --clobber
+          rm -f "$RUNNER_TEMP/nexden-steamdeck.tar.gz"
       - name: Preserve packaged AppImage if launch test fails (unverified)
-        if: failure() && hashFiles('artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage') != ''
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (failure() && hashFiles('artifacts/Eden-Nextendo-SteamDeck-x86_64.AppImage') != '') }}
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-SteamDeck-unverified-diagnostic
@@ -1609,13 +1666,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save Linux CPM sources after configuration
-        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@v4
         with:
           path: .cache/cpm
           key: ${{ steps.cpm.outputs.cache-primary-key }}
       - name: Save Linux build diagnostics
-        if: always()
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always()) }}
         uses: actions/upload-artifact@v4
         with:
           name: steamdeck-diagnostic-logs
@@ -1643,7 +1700,7 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPILERCHECK: content
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ github.event.repository.private && 2 || 4 }}
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
       - name: Bootstrap Fedora native ARM64 environment
@@ -2252,7 +2309,7 @@ jobs:
           echo "EDEN_PGO_PROFILE=$profile" >> "$GITHUB_ENV"
           echo "ArmadaOS: official Eden PGO $(jq -r .tag "$RUNNER_TEMP/armada-pgo.json")" >> "$GITHUB_STEP_SUMMARY"
       - name: Restore Linux compiler cache
-        if: false # Eden upstream disables compiler cache for PGO
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (false) }}
         id: cc
         uses: actions/cache/restore@v4
         with:
@@ -2261,6 +2318,7 @@ jobs:
           restore-keys: |
             eden-armada-ccache-noble-fedora44-v1-
       - name: Restore Linux CPM sources
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         id: cpm
         uses: actions/cache/restore@v4
         with:
@@ -2359,7 +2417,7 @@ jobs:
         run: |
           set -o pipefail
           grep -F -- "-fprofile-use=$EDEN_PGO_PROFILE" build/build.ninja >/dev/null
-          cmake --build build --parallel 2 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+          cmake --build build --parallel ${{ github.event.repository.private && 2 || 4 }} 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
       - name: Stage and package AppImage
         shell: bash
         run: |
@@ -2574,14 +2632,30 @@ jobs:
           echo "::error::No configured native Wayland window"
           exit 1
       - name: Save verified ArmadaOS online AppImage
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-ArmadaOS-aarch64
           path: artifacts/
           if-no-files-found: error
           retention-days: 7
+      - name: Transfer armada privately to staging draft
+        if: ${{ (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          GH_REPO: millee91/NexDen-Releases
+          STAGE_TAG: ${{ needs.discover.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          command -v gh >/dev/null || dnf -y install gh
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          test "$(gh release view "$STAGE_TAG" --json isDraft --jq .isDraft)" = true
+          tar -czf "$RUNNER_TEMP/nexden-armada.tar.gz" -C artifacts .
+          gh release upload "$STAGE_TAG" "$RUNNER_TEMP/nexden-armada.tar.gz" --clobber
+          rm -f "$RUNNER_TEMP/nexden-armada.tar.gz"
       - name: Preserve packaged AppImage if launch test fails (unverified)
-        if: failure() && hashFiles('artifacts/Eden-Nextendo-ArmadaOS-aarch64.AppImage') != ''
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (failure() && hashFiles('artifacts/Eden-Nextendo-ArmadaOS-aarch64.AppImage') != '') }}
         uses: actions/upload-artifact@v4
         with:
           name: Eden-Nextendo-ArmadaOS-unverified-diagnostic
@@ -2592,19 +2666,19 @@ jobs:
         if: false
         run: ccache --show-stats | tee "$RUNNER_TEMP/linux-ccache.log"
       - name: Save Linux compiler cache after build
-        if: always() && !cancelled() && steps.cc.outcome == 'success'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.cc.outcome == 'success') }}
         uses: actions/cache/save@v4
         with:
           path: .ccache-armada
           key: ${{ steps.cc.outputs.cache-primary-key }}
       - name: Save Linux CPM sources after configuration
-        if: always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true'
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always() && !cancelled() && steps.configure.outcome == 'success' && steps.cpm.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@v4
         with:
           path: .cache/cpm
           key: ${{ steps.cpm.outputs.cache-primary-key }}
       - name: Preserve successfully compiled executable for packaging diagnostics
-        if: failure() && hashFiles('build/bin/eden') != ''
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (failure() && hashFiles('build/bin/eden') != '') }}
         uses: actions/upload-artifact@v4
         with:
           name: armada-fedora44-compiled-private
@@ -2612,7 +2686,7 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
       - name: Save Linux build diagnostics
-        if: always()
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (always()) }}
         uses: actions/upload-artifact@v4
         with:
           name: armada-fedora44-diagnostic-logs
@@ -2636,19 +2710,42 @@ jobs:
       RELEASE_TAG: ${{ needs.discover.outputs.release_tag }}
     steps:
       - uses: actions/download-artifact@v4
-        if: ${{ needs.compile.result == 'success' }}
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (needs.compile.result == 'success') }}
         with:
           name: Eden-Nextendo-All-Titles-Online-arm64
           path: release-input/android
       - uses: actions/download-artifact@v4
-        if: ${{ needs.build.result == 'success' }}
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) && (needs.build.result == 'success') }}
         with:
           name: Eden-Nextendo-SteamDeck-x86_64
           path: release-input/steamdeck
       - uses: actions/download-artifact@v4
+        if: ${{ (github.event.repository.private && inputs.private_staging != true) }}
         with:
           name: Eden-Nextendo-ArmadaOS-aarch64
           path: release-input/armada
+      - name: Fetch three private staging assets
+        if: ${{ (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          STAGE_TAG: ${{ needs.discover.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          test "$(gh release view "$STAGE_TAG" --json isDraft --jq .isDraft)" = true
+          mkdir -p "$RUNNER_TEMP/nexden-stage" release-input
+          gh release download "$STAGE_TAG" --pattern 'nexden-*.tar.gz' --dir "$RUNNER_TEMP/nexden-stage"
+          python3 - "$RUNNER_TEMP/nexden-stage" <<'PY'
+          import sys, tarfile
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          for platform in ("android", "steamdeck", "armada"):
+              dest = Path("release-input") / platform
+              dest.mkdir(parents=True, exist_ok=True)
+              with tarfile.open(root / f"nexden-{platform}.tar.gz", "r:gz") as archive:
+                  archive.extractall(dest, filter="data")
+          PY
       - name: Verify and assemble all three platforms
         shell: bash
         run: |
@@ -2766,3 +2863,14 @@ jobs:
                       assert a["digest"] == "sha256:" + hashlib.file_digest(f, "sha256").hexdigest(), name
           PY
           gh release edit "$tag" --title "nexden$(TZ=Europe/Stockholm date +%Y%m%d)" --notes-file release-notes.md --draft=false --prerelease --latest=false
+      - name: Remove private staging draft after complete publication
+        if: ${{ success() && (!github.event.repository.private || inputs.private_staging == true) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          STAGE_TAG: ${{ needs.discover.outputs.release_tag }}-staging
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO" --jq .private)" = true
+          test "$(gh release view "$STAGE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release delete "$STAGE_TAG" --yes
