@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   audit:
+    if: github.event.repository.private
     name: Audit ${{ matrix.platform }} port against upstream
     strategy:
       fail-fast: false
