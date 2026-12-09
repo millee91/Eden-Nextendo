@@ -1,0 +1,82 @@
+name: Maintenance
+on:
+  workflow_dispatch:
+    inputs:
+      published_run_id:
+        description: Run ID (optional)
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: Only report eligible runs
+        type: boolean
+        default: true
+  schedule:
+    - cron: '17 3 * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: maintenance
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_REPO: ${{ secrets.RELEASE_REPO }}
+      RELEASE_READ_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
+      RELEASE_WRITE_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
+      PUBLISHED_RUN_ID: ${{ inputs.published_run_id }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: 7f06db51c14215a09edd7a4b5d2000bde7a9b670
+          path: .private-ci
+          persist-credentials: false
+      - name: Run maintenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 ".private-ci/.github/private-ci/maintenance/cleanup.py" > "$RUNNER_TEMP/maintenance.log" 2>&1; then
+            echo "Maintenance completed."
+          else
+            echo "::error::Maintenance failed; private details omitted."
+            exit 1
+          fi
+
+  prune_source_tags:
+    name: Prune obsolete source tags
+    needs: cleanup
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: 7f06db51c14215a09edd7a4b5d2000bde7a9b670
+          path: .private-ci
+          persist-credentials: false
+      - name: Run maintenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 ".private-ci/.github/private-ci/maintenance/prune-tags.py" > "$RUNNER_TEMP/maintenance.log" 2>&1; then
+            echo "Maintenance completed."
+          else
+            echo "::error::Maintenance failed; private details omitted."
+            exit 1
+          fi

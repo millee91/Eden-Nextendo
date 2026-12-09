@@ -1,0 +1,171 @@
+name: CI
+on:
+  workflow_dispatch:
+    inputs:
+      private_staging:
+        description: Verify a private draft without publication
+        type: boolean
+        default: false
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/nightly-build.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eden-nightly-build
+  cancel-in-progress: false
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      source_revision: ${{ steps.source.outputs.commit }}
+      tag: ${{ steps.logic.outputs.tag }}
+      sha: ${{ steps.logic.outputs.sha }}
+      android: ${{ steps.logic.outputs.android }}
+      steamdeck: ${{ steps.logic.outputs.steamdeck }}
+      armada: ${{ steps.logic.outputs.armada }}
+      release_tag: ${{ steps.logic.outputs.release_tag }}
+      publish: ${{ steps.logic.outputs.publish }}
+      channel: ${{ steps.logic.outputs.channel }}
+    steps:
+      - name: Checkout private build configuration
+        id: source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: a13c8fca0569fb2ae8f14f851e4bc41ec5e7ecc0
+          path: .private-ci
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for update
+        id: logic
+        uses: ./.private-ci/.github/private-ci/discover
+        with:
+          release_repo: ${{ secrets.RELEASE_REPO }}
+          source_revision: ${{ steps.source.outputs.commit }}
+          build_test: 'true'
+          release_read_token: ${{ secrets.RELEASE_READ_TOKEN }}
+          release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          nexden_android_keystore_b64: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 }}
+          nexden_android_keystore_pass: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_PASS }}
+          nexden_android_key_alias: ${{ secrets.NEXDEN_ANDROID_KEY_ALIAS }}
+  compile:
+    needs: discover
+    if: ${{ needs.discover.outputs.android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout private build configuration
+        id: source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.discover.outputs.source_revision }}
+          path: .private-ci
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build
+        uses: ./.private-ci/.github/private-ci/compile
+        with:
+          release_repo: ${{ secrets.RELEASE_REPO }}
+          source_revision: ${{ needs.discover.outputs.source_revision }}
+          sha: ${{ needs.discover.outputs.sha }}
+          channel: ${{ needs.discover.outputs.channel }}
+          release_tag: ${{ needs.discover.outputs.release_tag }}
+          tag: ${{ needs.discover.outputs.tag }}
+          release_read_token: ${{ secrets.RELEASE_READ_TOKEN }}
+          release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
+          nexden_android_keystore_b64: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_B64 }}
+          nexden_android_keystore_pass: ${{ secrets.NEXDEN_ANDROID_KEYSTORE_PASS }}
+          nexden_android_key_alias: ${{ secrets.NEXDEN_ANDROID_KEY_ALIAS }}
+  build:
+    needs: discover
+    if: ${{ needs.discover.outputs.steamdeck == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout private build configuration
+        id: source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.discover.outputs.source_revision }}
+          path: .private-ci
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build
+        uses: ./.private-ci/.github/private-ci/build
+        with:
+          release_repo: ${{ secrets.RELEASE_REPO }}
+          source_revision: ${{ needs.discover.outputs.source_revision }}
+          sha: ${{ needs.discover.outputs.sha }}
+          channel: ${{ needs.discover.outputs.channel }}
+          release_tag: ${{ needs.discover.outputs.release_tag }}
+          tag: ${{ needs.discover.outputs.tag }}
+          release_read_token: ${{ secrets.RELEASE_READ_TOKEN }}
+          release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
+  armada:
+    needs: discover
+    if: ${{ needs.discover.outputs.armada == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    container:
+      image: quay.io/fedora/fedora:44
+    steps:
+      - name: Prepare runner
+        shell: bash
+        run: dnf -y install git ca-certificates tar gzip >/dev/null 2>&1
+      - name: Checkout private build configuration
+        id: source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.discover.outputs.source_revision }}
+          path: .private-ci
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build
+        uses: ./.private-ci/.github/private-ci/armada
+        with:
+          release_repo: ${{ secrets.RELEASE_REPO }}
+          source_revision: ${{ needs.discover.outputs.source_revision }}
+          sha: ${{ needs.discover.outputs.sha }}
+          channel: ${{ needs.discover.outputs.channel }}
+          release_tag: ${{ needs.discover.outputs.release_tag }}
+          tag: ${{ needs.discover.outputs.tag }}
+          release_read_token: ${{ secrets.RELEASE_READ_TOKEN }}
+          release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
+  release_combined:
+    needs: [discover, compile, build, armada]
+    if: ${{ needs.discover.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout private build configuration
+        id: source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.discover.outputs.source_revision }}
+          path: .private-ci
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and publish
+        uses: ./.private-ci/.github/private-ci/release_combined
+        with:
+          publish_release: ${{ inputs.private_staging != true && 'true' || 'false' }}
+          release_repo: ${{ secrets.RELEASE_REPO }}
+          source_revision: ${{ needs.discover.outputs.source_revision }}
+          sha: ${{ needs.discover.outputs.sha }}
+          channel: ${{ needs.discover.outputs.channel }}
+          release_tag: ${{ needs.discover.outputs.release_tag }}
+          tag: ${{ needs.discover.outputs.tag }}
+          release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
