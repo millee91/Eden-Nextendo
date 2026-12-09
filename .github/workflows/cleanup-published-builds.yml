@@ -11,6 +11,13 @@ on:
         description: Only report eligible runs
         type: boolean
         default: true
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup-published-builds.yml']
   schedule:
     - cron: '17 3 * * *'
 permissions:
@@ -21,7 +28,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cleanup:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.workflow_id == 434933063 && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')) }}
+    outputs:
+      ready: ${{ steps.maintenance.outputs.ready }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -29,17 +38,18 @@ jobs:
       RELEASE_REPO: ${{ secrets.RELEASE_REPO }}
       RELEASE_READ_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
       RELEASE_WRITE_TOKEN: ${{ secrets.RELEASE_WRITE_TOKEN }}
-      PUBLISHED_RUN_ID: ${{ inputs.published_run_id }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PUBLISHED_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.published_run_id }}
+      DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.SOURCE_REPO }}
           token: ${{ secrets.SOURCE_TOKEN }}
-          ref: 7f06db51c14215a09edd7a4b5d2000bde7a9b670
+          ref: 6f2d8237cd49d7ea5ee193f99822cce33cfe2200
           path: .private-ci
           persist-credentials: false
       - name: Run maintenance
+        id: maintenance
         shell: bash
         run: |
           set -euo pipefail
@@ -53,7 +63,7 @@ jobs:
   prune_source_tags:
     name: Prune obsolete source tags
     needs: cleanup
-    if: github.ref == 'refs/heads/main'
+    if: ${{ needs.cleanup.outputs.ready == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -61,13 +71,13 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.SOURCE_REPO }}
           token: ${{ secrets.SOURCE_TOKEN }}
-          ref: 7f06db51c14215a09edd7a4b5d2000bde7a9b670
+          ref: 6f2d8237cd49d7ea5ee193f99822cce33cfe2200
           path: .private-ci
           persist-credentials: false
       - name: Run maintenance
