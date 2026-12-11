@@ -101,7 +101,10 @@ jobs:
           printf 'Switch 2 profile: %s\n' "${ids[@]}"
           printf '%s\n' "${ids[@]}" | grep -qx 0400486024DEC000
           printf '%s\n' "${ids[@]}" | grep -qx 0400C3F00006E000
-          linux/appimage/build-appimage.sh "${ids[@]}"
+          if ! linux/appimage/build-appimage.sh "${ids[@]}" > "$RUNNER_TEMP/nexdenana-build.log" 2>&1; then
+            echo "::error::Build failed; detailed build output omitted from public logs."
+            exit 1
+          fi
           mapfile -t images < <(find linux/build/appimage -maxdepth 1 -type f -name '*-aarch64.AppImage')
           [[ ${#images[@]} -eq 1 ]]
           mkdir -p "$RUNNER_TEMP/nexdenana-release"
@@ -130,3 +133,12 @@ jobs:
           else
             gh release create "$TAG" ./* --repo "$DEST" --target "$MIRROR" --title "$title" --prerelease --notes "Unofficial Linux ARM64 AppImage for ArmadaOS. Upstream: $UPSTREAM/commit/$SHA. Original runtime, all Switch 2 profiles found in dm/games. No game files included."
           fi
+
+      - name: Clean temporary build data
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "$GITHUB_WORKSPACE/source" "$RUNNER_TEMP/nexdenana-release"
+          rm -f -- "$RUNNER_TEMP/nexdenana-mirror-index" "$RUNNER_TEMP/nexdenana-build.log"
+          docker builder prune --all --force >/dev/null 2>&1 || true
