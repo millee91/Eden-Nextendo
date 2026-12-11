@@ -1,0 +1,132 @@
+name: NexDenana Nightly (ArmadaOS)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 2 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nexdenana-nightly.yml'
+
+permissions: {}
+concurrency:
+  group: nexdenana-nightly
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative
+  DEST: millee91/NexDenana
+
+jobs:
+  nightly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Fetch current upstream
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --single-branch --branch android "$UPSTREAM.git" source
+          cd source
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=nightly-$sha" >> "$GITHUB_OUTPUT"
+          echo "Upstream: $sha"
+
+      - name: Check private destination and release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+          TAG: ${{ steps.source.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::NEXDENANA_TOKEN missing"; exit 1; }
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          if gh release view "$TAG" --repo "$DEST" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mirror source without activating upstream workflows
+        id: mirror
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+          SHA: ${{ steps.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd source
+          git config user.name "NexDenana CI"
+          git config user.email "nexdenana-ci@users.noreply.github.com"
+          url="https://github.com/$DEST.git"
+          git_auth() { git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"; }
+          old=$(git_auth ls-remote "$url" refs/heads/upstream | cut -f1)
+          export GIT_INDEX_FILE="$RUNNER_TEMP/nexdenana-mirror-index"
+          rm -f "$GIT_INDEX_FILE"
+          git read-tree "$SHA"
+          git rm -r --cached --ignore-unmatch .github/workflows >/dev/null
+          tree=$(git write-tree)
+          parents=(-p "$SHA")
+          if [[ -n "$old" ]]; then
+            git_auth fetch --no-tags "$url" refs/heads/upstream
+            if [[ "$old" != "$SHA" ]]; then parents+=(-p "$old"); fi
+          fi
+          mirror=$(printf 'Mirror Banana Native %s [skip ci]\n\nOriginal workflows remain in upstream history.\n' "$SHA" | git commit-tree "$tree" "${parents[@]}")
+          git_auth push "$url" "$mirror:refs/heads/upstream"
+          echo "commit=$mirror" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        if: steps.check.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin python3-venv
+          docker info >/dev/null
+
+      - name: Build all Switch 2 profiles
+        if: steps.check.outputs.build == 'true'
+        working-directory: source
+        env:
+          NX_SOURCE_URL: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t ids < <(find dm/games -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E '^0400[0-9A-Fa-f]{12}$' | sort)
+          [[ ${#ids[@]} -gt 0 ]]
+          printf 'Switch 2 profile: %s\n' "${ids[@]}"
+          printf '%s\n' "${ids[@]}" | grep -qx 0400486024DEC000
+          printf '%s\n' "${ids[@]}" | grep -qx 0400C3F00006E000
+          linux/appimage/build-appimage.sh "${ids[@]}"
+          mapfile -t images < <(find linux/build/appimage -maxdepth 1 -type f -name '*-aarch64.AppImage')
+          [[ ${#images[@]} -eq 1 ]]
+          mkdir -p "$RUNNER_TEMP/nexdenana-release"
+          date=$(date -u +%Y%m%d)
+          name="nexdenana${date}-aarch64.AppImage"
+          cp "${images[0]}" "$RUNNER_TEMP/nexdenana-release/$name"
+          cd "$RUNNER_TEMP/nexdenana-release"
+          sha256sum "$name" > "$name.sha256"
+
+      - name: Publish private nightly
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+          SHA: ${{ steps.source.outputs.sha }}
+          TAG: ${{ steps.source.outputs.tag }}
+          MIRROR: ${{ steps.mirror.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          cd "$RUNNER_TEMP/nexdenana-release"
+          title="nexdenana$(date -u +%Y%m%d)"
+          if gh release view "$TAG" --repo "$DEST" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./* --repo "$DEST" --clobber
+            gh release edit "$TAG" --repo "$DEST" --draft=false --prerelease
+          else
+            gh release create "$TAG" ./* --repo "$DEST" --target "$MIRROR" --title "$title" --prerelease --notes "Unofficial Linux ARM64 AppImage for ArmadaOS. Upstream: $UPSTREAM/commit/$SHA. Original runtime, all Switch 2 profiles found in dm/games. No game files included."
+          fi
