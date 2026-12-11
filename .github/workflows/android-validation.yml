@@ -30,7 +30,7 @@ jobs:
         with:
           repository: ${{ secrets.SOURCE_REPO }}
           token: ${{ secrets.SOURCE_TOKEN }}
-          ref: f593b0e1646e7c39fefff3cc2913f69f55d81f93
+          ref: 1f3e7deec5e6caf9940e1be6f352a341ba3dec98
           path: .private-ci
           fetch-depth: 0
           persist-credentials: false
