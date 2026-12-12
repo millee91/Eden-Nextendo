@@ -41,15 +41,6 @@ jobs:
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' clone --quiet --single-branch --depth 1 --branch bloodborne-armada "https://github.com/$dest.git" "$dir" > "$RUNNER_TEMP/arm64-checkout.log" 2>&1 || { echo 'Private checkout failed.'; exit 1; }
           cd "$dir"
           export PRIVATE_SHA="$(git rev-parse HEAD)"
-          # Keep the original failure diagnostics in the private release and expose a short tail there, not in the public run.
-          oldtag=bloodborne-armada-20261212-49021799228-failed
-          oldlog="$RUNNER_TEMP/arm64-previous"
-          mkdir -p "$oldlog"
-          if gh release download "$oldtag" --repo "$dest" --pattern build.log --dir "$oldlog" >/dev/null 2>&1; then
-            { printf '%s\n\n' 'Original compiler log; no game files.'; printf '%s\n' 'Last build output:' '~~~'; tail -80 "$oldlog/build.log"; printf '%s\n' '~~~'; } > "$oldlog/notes.txt"
-            gh release edit "$oldtag" --repo "$dest" --notes-file "$oldlog/notes.txt" >/dev/null 2>&1 || true
-          fi
-          rm -rf -- "$oldlog"
           echo 'Private configuration fetched; building.'
           bash ci-build.sh
       - name: Clean temporary checkout
