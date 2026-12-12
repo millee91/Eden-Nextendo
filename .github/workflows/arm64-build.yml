@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/arm64-build.yml']
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: separate-arm64-build
   cancel-in-progress: false
@@ -13,23 +12,49 @@ jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+      BUILD_DEST: ${{ secrets.ARM64_BUILD_REPO }}
     steps:
-      - name: Fetch private build configuration
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/NexDenana
-          ref: bloodborne-armada
-          token: ${{ secrets.NEXDENANA_TOKEN }}
-          persist-credentials: false
-          path: private-build
-      - name: Build and publish privately
-        working-directory: private-build
-        env:
-          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
-          PRIVATE_REPO: ${{ github.repository_owner }}/NexDenana
+      - name: Fetch private configuration and build
+        shell: bash
         run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          dest="$BUILD_DEST"
+          if [[ -z "$dest" ]]; then
+            candidates=()
+            while IFS= read -r name; do
+              [[ "$name" == "$GITHUB_REPOSITORY_OWNER/"* ]] || continue
+              if gh api "repos/$name/branches/bloodborne-armada" >/dev/null 2>&1; then
+                candidates+=("$name")
+              fi
+            done < <(gh api --paginate 'user/repos?visibility=private&affiliation=owner&per_page=100' --jq '.[].full_name')
+            [[ ${#candidates[@]} == 1 ]] || { echo 'Private destination is not unique or accessible; configure ARM64_BUILD_REPO.'; exit 1; }
+            dest="${candidates[0]}"
+          fi
+          printf '::add-mask::%s\n' "$dest"
+          test "$(gh api "repos/$dest" --jq .private)" = true
+          export PRIVATE_REPO="$dest"
+          dir="$RUNNER_TEMP/private-arm64-build"
+          trap 'rm -rf -- "$dir"' EXIT
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' clone --quiet --single-branch --depth 1 --branch bloodborne-armada "https://github.com/$dest.git" "$dir" > "$RUNNER_TEMP/arm64-checkout.log" 2>&1 || { echo 'Private checkout failed.'; exit 1; }
+          cd "$dir"
           export PRIVATE_SHA="$(git rev-parse HEAD)"
+          # Keep the original failure diagnostics in the private release and expose a short tail there, not in the public run.
+          oldtag=bloodborne-armada-20261212-49021799228-failed
+          oldlog="$RUNNER_TEMP/arm64-previous"
+          mkdir -p "$oldlog"
+          if gh release download "$oldtag" --repo "$dest" --pattern build.log --dir "$oldlog" >/dev/null 2>&1; then
+            { printf '%s\n\n' 'Original compiler log; no game files.'; printf '%s\n' 'Last build output:' '~~~'; tail -80 "$oldlog/build.log"; printf '%s\n' '~~~'; } > "$oldlog/notes.txt"
+            gh release edit "$oldtag" --repo "$dest" --notes-file "$oldlog/notes.txt" >/dev/null 2>&1 || true
+          fi
+          rm -rf -- "$oldlog"
+          echo 'Private configuration fetched; building.'
           bash ci-build.sh
-      - name: Remove temporary checkout
+      - name: Clean temporary checkout
         if: always()
-        run: sudo rm -rf "$GITHUB_WORKSPACE/private-build"
+        shell: bash
+        run: |
+          sudo rm -rf -- "$RUNNER_TEMP/private-arm64-build"
+          rm -f -- "$RUNNER_TEMP/arm64-checkout.log"
