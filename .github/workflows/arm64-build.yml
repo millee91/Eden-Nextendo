@@ -49,3 +49,5 @@ jobs:
         run: |
           sudo rm -rf -- "$RUNNER_TEMP/private-arm64-build"
           rm -f -- "$RUNNER_TEMP/arm64-checkout.log"
+
+# Native container runner revision 2.
