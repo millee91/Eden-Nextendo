@@ -89,6 +89,7 @@ jobs:
           docker info >/dev/null
 
       - name: Build all Switch 2 profiles
+        id: build
         if: steps.check.outputs.build == 'true'
         working-directory: source
         env:
@@ -101,10 +102,49 @@ jobs:
           printf 'Switch 2 profile: %s\n' "${ids[@]}"
           printf '%s\n' "${ids[@]}" | grep -qx 0400486024DEC000
           printf '%s\n' "${ids[@]}" | grep -qx 0400C3F00006E000
-          if ! linux/appimage/build-appimage.sh "${ids[@]}" > "$RUNNER_TEMP/nexdenana-build.log" 2>&1; then
-            echo "::error::Build failed; detailed build output omitted from public logs."
-            exit 1
+          log="$RUNNER_TEMP/nexdenana-build.log"
+          exec 3>&1
+          exec > "$log" 2>&1
+          trap 'rc=$?; if (( rc != 0 )); then echo "::error::Build failed; detailed diagnostics will be saved privately." >&3; fi' EXIT
+          echo "Upstream: $(git rev-parse HEAD)"
+          df -h .
+          docker version
+          for id in "${ids[@]}"; do
+            test -s "dm/games/$id/game.tsv" || { echo "Missing game profile: $id"; exit 1; }
+          done
+          # Preserve upstream behavior while retaining diagnostics and exit codes.
+          python3 - <<'PY'
+          from pathlib import Path
+          edits = {
+              "linux/appimage/build-appimage.sh": [
+                  ('"$ROOT/linux/build.sh" "$id" | tail -1', '"$ROOT/linux/build.sh" "$id"'),
+                  ('2>&1 | tail -3', '2>&1'),
+              ],
+              "linux/build.sh": [
+                  ('"$ROOT/linux/build-sdl3.sh" >/dev/null', '"$ROOT/linux/build-sdl3.sh"'),
+                  (' >/dev/null && ninja', ' && ninja'),
+              ],
+              "linux/build-sdl3.sh": [
+                  (' >/dev/null && ninja', ' && ninja'),
+                  (' install >/dev/null', ' install'),
+              ],
+              "linux/common.sh": [
+                  ('docker build -q -t "$NX_IMG" "$ROOT/linux" >/dev/null', 'docker build --progress=plain -t "$NX_IMG" "$ROOT/linux"'),
+              ],
+          }
+          for filename, replacements in edits.items():
+              p = Path(filename)
+              source = p.read_text()
+              for before, after in replacements:
+                  source = source.replace(before, after)
+              p.write_text(source)
+          PY
+          export NX_CROSS_IMAGE=nx-linux-cross:24.04-glslc
+          if ! docker build --progress=plain -t "$NX_CROSS_IMAGE" linux; then
+            echo "Cross-toolchain build failed, retrying once."
+            docker build --progress=plain -t "$NX_CROSS_IMAGE" linux
           fi
+          linux/appimage/build-appimage.sh "${ids[@]}"
           mapfile -t images < <(find linux/build/appimage -maxdepth 1 -type f -name '*-aarch64.AppImage')
           [[ ${#images[@]} -eq 1 ]]
           mkdir -p "$RUNNER_TEMP/nexdenana-release"
@@ -134,11 +174,33 @@ jobs:
             gh release create "$TAG" ./* --repo "$DEST" --target "$MIRROR" --title "$title" --prerelease --notes "Unofficial Linux ARM64 AppImage for ArmadaOS. Upstream: $UPSTREAM/commit/$SHA. Original runtime, all Switch 2 profiles found in dm/games. No game files included."
           fi
 
+      - name: Save build failure diagnostics privately
+        if: failure() && steps.build.outcome == 'failure' && steps.mirror.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+          MIRROR: ${{ steps.mirror.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/nexdenana-build.log"
+          if [[ ! -s "$log" ]]; then
+            printf 'Build failed before detailed logging started. Run %s attempt %s.\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$log"
+          fi
+          tag="diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if ! (
+            test "$(gh api "repos/$DEST" --jq .private)" = true &&
+            gh release create "$tag" "$log" --repo "$DEST" --target "$MIRROR" --draft --title "Build diagnostics $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --notes "Private build failure log."
+          ) > "$RUNNER_TEMP/nexdenana-diagnostics-upload.log" 2>&1; then
+            echo "::error::Private diagnostic upload failed."
+            exit 1
+          fi
+          echo "Build diagnostics saved in a private draft release."
+
       - name: Clean temporary build data
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           rm -rf -- "$GITHUB_WORKSPACE/source" "$RUNNER_TEMP/nexdenana-release"
-          rm -f -- "$RUNNER_TEMP/nexdenana-mirror-index" "$RUNNER_TEMP/nexdenana-build.log"
+          rm -f -- "$RUNNER_TEMP/nexdenana-mirror-index" "$RUNNER_TEMP/nexdenana-build.log" "$RUNNER_TEMP/nexdenana-diagnostics-upload.log"
           docker builder prune --all --force >/dev/null 2>&1 || true
