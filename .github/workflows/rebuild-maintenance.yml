@@ -1,0 +1,56 @@
+name: Rebuild maintenance
+on:
+  workflow_run:
+    workflows: ['Rebuild tool']
+    branches: [main]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/rebuild-maintenance.yml']
+  schedule:
+    - cron: '53 3 * * *'
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: rebuild-maintenance
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')) }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+      BUILD_DEST: ${{ secrets.ARM64_BUILD_REPO }}
+    steps:
+      - name: Apply scoped run retention
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$BUILD_DEST"
+          if [[ -z "$dest" ]]; then
+            candidates=()
+            while IFS= read -r name; do
+              [[ "$name" == "$GITHUB_REPOSITORY_OWNER/"* ]] || continue
+              if GH_TOKEN="$BUILD_TOKEN" gh api "repos/$name/branches/bloodborne-rebuild-rp6" >/dev/null 2>&1; then
+                candidates+=("$name")
+              fi
+            done < <(GH_TOKEN="$BUILD_TOKEN" gh api --paginate 'user/repos?visibility=private&affiliation=owner&per_page=100' --jq '.[].full_name')
+            [[ ${#candidates[@]} == 1 ]] || { echo 'Private destination unavailable; retaining runs.'; exit 1; }
+            dest="${candidates[0]}"
+          fi
+          printf '::add-mask::%s\n' "$dest"
+          test "$(GH_TOKEN="$BUILD_TOKEN" gh api "repos/$dest" --jq .private)" = true
+          tags=$(GH_TOKEN="$BUILD_TOKEN" gh api --paginate "repos/$dest/releases?per_page=100" --jq '.[] | select(.draft == false) | select((.assets | any(.name == "build.log" and .state == "uploaded")) or ((.assets | any(.name == "RP6-AOT-Rebuild-windows-x86_64.zip" and .state == "uploaded")) and (.assets | any(.name == "SHA256SUMS" and .state == "uploaded")))) | .tag_name')
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/rebuild-tool.yml/runs?status=completed&branch=main&per_page=100" --jq '.workflow_runs[] | [.id,.run_attempt] | @tsv')
+          count=0
+          while IFS=$'\t' read -r id attempt; do
+            [[ "$id" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ ]] || continue
+            if grep -Eq "^rp6-aot-[0-9]{8}-${id}-a${attempt}(-failed)?$" <<< "$tags"; then
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" >/dev/null
+              count=$((count+1))
+            fi
+          done <<< "$runs"
+          echo "Completed runs removed after private output verification: $count"
