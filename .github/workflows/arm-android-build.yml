@@ -1,0 +1,54 @@
+name: ARM Android build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/arm-android-build.yml']
+permissions: {}
+concurrency:
+  group: separate-arm-android-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+      BUILD_DEST: ${{ secrets.ARM64_BUILD_REPO }}
+      PRIVATE_REV: 263decb78b6cf0ef9d94a700b9f564b915f173fb
+    steps:
+      - name: Fetch private configuration and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          dest="$BUILD_DEST"
+          if [[ -z "$dest" ]]; then
+            candidates=()
+            while IFS= read -r name; do
+              [[ "$name" == "$GITHUB_REPOSITORY_OWNER/"* ]] || continue
+              if gh api "repos/$name/commits/$PRIVATE_REV" >/dev/null 2>&1; then
+                candidates+=("$name")
+              fi
+            done < <(gh api --paginate 'user/repos?visibility=private&affiliation=owner&per_page=100' --jq '.[].full_name')
+            [[ ${#candidates[@]} == 1 ]] || { echo 'Private destination is not unique or accessible.'; exit 1; }
+            dest="${candidates[0]}"
+          fi
+          printf '::add-mask::%s\n' "$dest"
+          test "$(gh api "repos/$dest" --jq .private)" = true
+          export PRIVATE_REPO="$dest"
+          dir="$RUNNER_TEMP/private-arm-android"
+          trap 'rm -rf -- "$dir"' EXIT
+          mkdir -p "$dir"
+          git -C "$dir" init -q
+          git -C "$dir" -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --quiet --depth 1 "https://github.com/$dest.git" "$PRIVATE_REV" > "$RUNNER_TEMP/arm-android-checkout.log" 2>&1 || { echo 'Private checkout failed.'; exit 1; }
+          git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$PRIVATE_REV"
+          cd "$dir"
+          bash ci-android-rp6.sh
+      - name: Clean temporary checkout
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$RUNNER_TEMP/private-arm-android"
+          rm -f -- "$RUNNER_TEMP/arm-android-checkout.log"
