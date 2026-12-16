@@ -43,7 +43,7 @@ jobs:
           fi
           printf '::add-mask::%s\n' "$dest"
           test "$(GH_TOKEN="$BUILD_TOKEN" gh api "repos/$dest" --jq .private)" = true
-          tags=$(GH_TOKEN="$BUILD_TOKEN" gh api --paginate "repos/$dest/releases?per_page=100" --jq '.[] | select(.draft == false) | select((.assets | any(.name == "build.log" and .state == "uploaded")) or ((.assets | any(.name == "bloodborne-armada.tar.gz" and .state == "uploaded")) and (.assets | any(.name == "SHA256SUMS" and .state == "uploaded")))) | .tag_name')
+          tags=$(GH_TOKEN="$BUILD_TOKEN" gh api --paginate "repos/$dest/releases?per_page=100" --jq '.[] | select(.draft == false) | select((.assets | any(.name == "build.log" and .state == "uploaded")) or ((.assets | any((.name == "bloodborne-armada.tar.gz" or .name == "bloodborne-linux-arm64.tar.gz") and .state == "uploaded")) and (.assets | any(.name == "SHA256SUMS" and .state == "uploaded")))) | .tag_name')
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/arm64-build.yml/runs?status=completed&branch=main&per_page=100" --jq '.workflow_runs[] | [.id,.run_attempt] | @tsv')
           count=0
           while IFS=$'\t' read -r id attempt; do
@@ -56,3 +56,13 @@ jobs:
             fi
           done <<< "$runs"
           echo "Completed runs removed after private output verification: $count"
+          # Keep the latest completed successful maintenance run for diagnostics.
+          # The currently running maintenance job is not eligible.
+          old_maintenance=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/arm64-maintenance.yml/runs?status=success&branch=main&per_page=100" --jq '.workflow_runs[] | .id' | sed '1d')
+          pruned=0
+          while IFS= read -r id; do
+            [[ "$id" =~ ^[0-9]+$ && "$id" != "$GITHUB_RUN_ID" ]] || continue
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" >/dev/null
+            pruned=$((pruned+1))
+          done <<< "$old_maintenance"
+          echo "Old successful ARM64 maintenance runs removed: $pruned"
