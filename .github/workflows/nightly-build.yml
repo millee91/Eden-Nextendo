@@ -37,7 +37,7 @@ jobs:
         with:
           repository: ${{ secrets.SOURCE_REPO }}
           token: ${{ secrets.SOURCE_TOKEN }}
-          ref: 898f2ca41cbecde1a343a8fa33fc4de7457c005a
+          ref: 655842553d90f748b3acf50a1a7f2d52566793ee
           path: .private-ci
           fetch-depth: 0
           persist-credentials: false
@@ -144,7 +144,7 @@ jobs:
           release_write_token: ${{ secrets.RELEASE_WRITE_TOKEN }}
   release_combined:
     needs: [discover, compile, build, armada]
-    if: ${{ needs.discover.outputs.publish == 'true' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
