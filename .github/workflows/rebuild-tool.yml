@@ -49,3 +49,5 @@ jobs:
         run: |
           rm -rf -- "$RUNNER_TEMP/private-rebuild"
           rm -f -- "$RUNNER_TEMP/rebuild-checkout.log"
+
+# Rebuild runner revision 2.
