@@ -14,7 +14,6 @@ concurrency:
 env:
   UPSTREAM: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative
   DEST: millee91/NexDenana
-  NEXDENANA_SOURCE_BRANCH: upstream
 
 jobs:
   nightly:
@@ -43,12 +42,6 @@ jobs:
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo "::error::NEXDENANA_TOKEN missing"; exit 1; }
           test "$(gh api "repos/$DEST" --jq .private)" = true
-          if gh release view "$TAG" --repo "$DEST" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
-            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
           echo "build=true" >> "$GITHUB_OUTPUT"
 
       - name: Mirror source without activating upstream workflows
@@ -80,21 +73,20 @@ jobs:
           git_auth push "$url" "$mirror:refs/heads/upstream"
           echo "commit=$mirror" >> "$GITHUB_OUTPUT"
 
-      - name: Overlay private ArmadaOS fixes from NexDenana
+      - name: Apply private ArmadaOS changes
         if: steps.check.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          # Only bring the audited Linux changes to the build tree. Never
-          # replace the freshly fetched upstream game/runtime source.
-          for f in linux/host/tls_slot.c linux/host/CMakeLists.txt linux/appimage/AppRun; do
-            mkdir -p "source/$(dirname "$f")"
-            gh api "repos/$DEST/contents/$f?ref=$NEXDENANA_SOURCE_BRANCH" \\
-              --jq '.content' | base64 -d > "source/$f"
-          done
-          echo "ArmadaOS overlay: $(gh api "repos/$DEST/branches/$NEXDENANA_SOURCE_BRANCH" --jq .commit.sha)"
+          cd source
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags "https://github.com/$DEST.git" e64eb30c0d142fa534e9c45623af9f3296028401
+          git diff FETCH_HEAD^ FETCH_HEAD -- linux/host/tls_slot.c linux/host/CMakeLists.txt linux/appimage/AppRun > "$RUNNER_TEMP/armada.patch"
+          test -s "$RUNNER_TEMP/armada.patch"
+          git apply --check "$RUNNER_TEMP/armada.patch"
+          git apply "$RUNNER_TEMP/armada.patch"
+          rm -f "$RUNNER_TEMP/armada.patch"
 
       - name: Install build dependencies
         if: steps.check.outputs.build == 'true'
