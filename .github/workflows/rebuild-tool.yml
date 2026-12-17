@@ -50,4 +50,4 @@ jobs:
           rm -rf -- "$RUNNER_TEMP/private-rebuild"
           rm -f -- "$RUNNER_TEMP/rebuild-checkout.log"
 
-# Rebuild runner revision 4.
+# Rebuild runner revision 5.
