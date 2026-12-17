@@ -1,8 +1,6 @@
 name: NexDenana Nightly (ArmadaOS)
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '30 2 * * *'
   push:
     branches: [main]
     paths:
@@ -16,6 +14,7 @@ concurrency:
 env:
   UPSTREAM: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative
   DEST: millee91/NexDenana
+  NEXDENANA_SOURCE_BRANCH: upstream
 
 jobs:
   nightly:
@@ -80,6 +79,22 @@ jobs:
           mirror=$(printf 'Mirror Banana Native %s [skip ci]\n\nOriginal workflows remain in upstream history.\n' "$SHA" | git commit-tree "$tree" "${parents[@]}")
           git_auth push "$url" "$mirror:refs/heads/upstream"
           echo "commit=$mirror" >> "$GITHUB_OUTPUT"
+
+      - name: Overlay private ArmadaOS fixes from NexDenana
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NEXDENANA_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only bring the audited Linux changes to the build tree. Never
+          # replace the freshly fetched upstream game/runtime source.
+          for f in linux/host/tls_slot.c linux/host/CMakeLists.txt linux/appimage/AppRun; do
+            mkdir -p "source/$(dirname "$f")"
+            gh api "repos/$DEST/contents/$f?ref=$NEXDENANA_SOURCE_BRANCH" \\
+              --jq '.content' | base64 -d > "source/$f"
+          done
+          echo "ArmadaOS overlay: $(gh api "repos/$DEST/branches/$NEXDENANA_SOURCE_BRANCH" --jq .commit.sha)"
 
       - name: Install build dependencies
         if: steps.check.outputs.build == 'true'
